@@ -329,7 +329,13 @@ static const cpu_model_info_t cpu_model_table[] = {
         ANVIL_FEATURE_X86_AVX2 | ANVIL_FEATURE_X86_FMA | ANVIL_FEATURE_X86_BMI1 |
         ANVIL_FEATURE_X86_BMI2 | ANVIL_FEATURE_X86_LZCNT | ANVIL_FEATURE_X86_MOVBE |
         ANVIL_FEATURE_X86_AVX512F },
-    
+
+    /* RISC-V */
+    { ANVIL_CPU_RISCV32_BASE, "riscv32", ANVIL_ARCH_RISCV32, 0 },
+    { ANVIL_CPU_RISCV32E, "riscv32e", ANVIL_ARCH_RISCV32, 0 },
+    { ANVIL_CPU_RISCV32IMAC, "riscv32imac", ANVIL_ARCH_RISCV32,
+        ANVIL_FEATURE_RISCV_M | ANVIL_FEATURE_RISCV_A | ANVIL_FEATURE_RISCV_C },
+
     /* Sentinel */
     { 0, NULL, 0, 0 }
 };
@@ -425,6 +431,7 @@ anvil_cpu_model_t anvil_arch_default_cpu(anvil_arch_t arch)
         case ANVIL_ARCH_PPC64:   return ANVIL_CPU_PPC64_POWER4;
         case ANVIL_ARCH_PPC64LE: return ANVIL_CPU_PPC64_POWER8;
         case ANVIL_ARCH_ARM64:   return ANVIL_CPU_ARM64_GENERIC;
+        case ANVIL_ARCH_RISCV32: return ANVIL_CPU_RISCV32_BASE;
         default:                 return ANVIL_CPU_GENERIC;
     }
 }

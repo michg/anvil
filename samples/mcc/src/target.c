@@ -58,6 +58,16 @@ static const mcc_target_macro_t darwin_macros[] = {
     { "__LITTLE_ENDIAN__", "1" },
 };
 
+static const mcc_target_macro_t riscv32_macros[] = {
+    { "__riscv", "1" },
+    { "__riscv_xlen", "32" },
+    { "__riscv_32e", "0" },
+    { "__ILP32__", "1" },
+    { "__SIZEOF_POINTER__", "4" },
+    { "__SIZEOF_LONG__", "4" },
+    { "__LITTLE_ENDIAN__", "1" },
+};
+
 static const mcc_target_macro_t ppc32_macros[] = {
     { "__powerpc__", "1" },
     { "__PPC__", "1" },
@@ -165,6 +175,15 @@ static const mcc_target_model_t darwin_model = {
     MACROS(darwin_macros),
 };
 
+static const mcc_target_model_t riscv32_model = {
+    .abi = ANVIL_ABI_SYSV,
+    .long_matches_pointer = true,
+    .size_type = "unsigned int",
+    .ptrdiff_type = "int",
+    .wchar_type = "int",
+    MACROS(riscv32_macros),
+};
+
 static const mcc_target_model_t ppc32_model = {
     .abi = ANVIL_ABI_DEFAULT,
     .long_matches_pointer = true,
@@ -230,6 +249,8 @@ const mcc_target_model_t *mcc_target_model(mcc_arch_t arch)
         return &aapcs64_model;
     case MCC_ARCH_ARM64_MACOS:
         return &darwin_model;
+    case MCC_ARCH_RISCV32:
+        return &riscv32_model;
     case MCC_ARCH_PPC32:
         return &ppc32_model;
     case MCC_ARCH_PPC64:

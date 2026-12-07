@@ -177,6 +177,13 @@ bool anvil_ir_lower_instr(anvil_ir_lower_t *lower, anvil_instr_t *instr)
         return lower_vector(lower, instr, &vector);
     if (anvil_ir_pair_instr(lower, instr))
         return anvil_ir_lower_pair_instr(lower, instr);
+    /* Operations the target lowers or refuses itself; a target that sets no
+     * hook leaves them to the shared form below. */
+    bool handled = false;
+    if (lower->target_operation && lower->target_operation(lower, instr, &handled))
+        return true;
+    if (handled)
+        return false;
     anvil_mir_opcode_t mir_op;
     if (instr->num_operands == 2 && anvil_ir_binary_op(instr->op, &mir_op))
         return lower_binary(lower, instr, mir_op);

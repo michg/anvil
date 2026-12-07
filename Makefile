@@ -118,7 +118,11 @@ BACKEND_SRCS = \
 	$(SRC_DIR)/backend/arm64/abi/aapcs64.c \
 	$(SRC_DIR)/backend/arm64/abi/linux.c \
 	$(SRC_DIR)/backend/arm64/abi/darwin.c \
-	$(SRC_DIR)/backend/arm64/arm64_mir.c
+	$(SRC_DIR)/backend/arm64/arm64_mir.c \
+	$(SRC_DIR)/backend/riscv/riscv_codegen.c \
+	$(SRC_DIR)/backend/riscv/riscv_lower.c \
+	$(SRC_DIR)/backend/riscv/riscv_printer.c \
+	$(SRC_DIR)/backend/riscv/targets/rv32i.c
 
 ANALYSIS_SRCS = \
 	$(SRC_DIR)/analysis/loops.c \
@@ -227,6 +231,7 @@ TESTS = \
 	$(BUILD_DIR)/tests/x86_64_mir_lowering_regression \
 	$(BUILD_DIR)/tests/x86_mir_lowering_regression \
 	$(BUILD_DIR)/tests/ppc_mir_lowering_regression \
+	$(BUILD_DIR)/tests/riscv32_mir_lowering_regression \
 	$(BUILD_DIR)/tests/backend_dispatch_regression \
 	$(BUILD_DIR)/tests/mainframe_mir_lowering_regression \
 	$(BUILD_DIR)/tests/fcmp_backend_regression \

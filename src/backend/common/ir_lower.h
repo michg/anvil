@@ -63,6 +63,15 @@ struct anvil_ir_lower {
     /* What anvil_ir_lower_instr leaves to the target: calls, returns,
      * VA_START and atomics (false for anything it does not lower). */
     bool (*target_instr)(anvil_ir_lower_t *lower, anvil_instr_t *instr);
+    /* Operations and conversions the target lowers itself in place of the
+     * shared form (NULL: none): a target whose instructions lack an
+     * operation the shared lowering would emit calls its run-time helper
+     * here instead, and refuses one it cannot lower at all.  Returns true
+     * when it lowered the instruction; returning false with `*handled` set
+     * refuses it (the lowering fails), and false with it clear leaves the
+     * instruction to the shared form, as every target that sets no hook
+     * does. */
+    bool (*target_operation)(anvil_ir_lower_t *lower, anvil_instr_t *instr, bool *handled);
     /* Whether an access takes `displacement` (NULL: any); one that does
      * not reaches its address through a register of its own. */
     bool (*displacement_fits)(const anvil_ir_lower_t *lower, int64_t displacement);

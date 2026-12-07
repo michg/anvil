@@ -300,6 +300,34 @@ static const anvil_arch_info_t arch_info_table[ANVIL_ARCH_COUNT] = {
         .syntax = ANVIL_SYNTAX_GAS,
         .wide_scalar_align = 8,
         .cc_rules = {{UNIX_ABIS, ANVIL_CC_SYSV, SYSV_SYNONYMS, 0}}
+    },
+    [ANVIL_ARCH_RISCV32] = {
+        .arch = ANVIL_ARCH_RISCV32,
+        .name = "RISC-V RV32",
+        .ptr_size = 4,
+        .addr_bits = 32,
+        .word_size = 4,
+        .num_gpr = 31,          /* x1-x31; x0 reads as zero */
+        .num_fpr = 0,           /* RV32I has no floating point */
+        .endian = ANVIL_ENDIAN_LITTLE,
+        .stack_dir = ANVIL_STACK_DOWN,
+        .fp_format = ANVIL_FP_IEEE754,
+        .abi = ANVIL_ABI_SYSV,
+        .has_condition_codes = false,   /* compares produce integers */
+        .has_delay_slots = false,
+        .fp_formats = ANVIL_FP_FORMAT_BIT(ANVIL_FP_IEEE754),
+        .ieee_features = 0,
+        .access_fault_granularity = 4096, /* 4 KB pages */
+        /* an unscaled index only: the load/store displacement is not scaled */
+        .index_scales = 0x01,
+        .index_scale_access = false,
+        .address_increments = 0,
+        .address_increment_bytes = 0,
+        .counter_branches = false,
+        .small_loop_unroll = 1,
+        .syntax = ANVIL_SYNTAX_GAS,
+        .wide_scalar_align = 8,
+        .cc_rules = {{UNIX_ABIS, ANVIL_CC_SYSV, SYSV_SYNONYMS, 0}}
     }
 };
 

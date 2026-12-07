@@ -117,7 +117,12 @@ typedef enum {
     ANVIL_CPU_X86_64_ZEN2,           /* AMD Zen 2 */
     ANVIL_CPU_X86_64_ZEN3,           /* AMD Zen 3 */
     ANVIL_CPU_X86_64_ZEN4,           /* AMD Zen 4 */
-    
+
+    /* RISC-V models (5000-5499 range) */
+    ANVIL_CPU_RISCV32_BASE = 5000,   /* RV32I, ILP32 */
+    ANVIL_CPU_RISCV32E,              /* RV32E (16 registers), ILP32E */
+    ANVIL_CPU_RISCV32IMAC,           /* RV32IMAC */
+
     ANVIL_CPU_COUNT
 } anvil_cpu_model_t;
 
@@ -223,6 +228,16 @@ typedef uint64_t anvil_cpu_features_t;
 #define ANVIL_FEATURE_X86_I486          (1ULL << 17)  /* CMPXCHG, XADD, BSWAP (i486 and later) */
 #define ANVIL_FEATURE_X86_CX8           (1ULL << 18)  /* CMPXCHG8B (Pentium and later) */
 /* Room for 45 more x86 features (bits 19-63) */
+
+/* ----------------------------------------------------------------------------
+ * RISC-V Features (bits 0-63, RISC-V namespace)
+ * ---------------------------------------------------------------------------- */
+#define ANVIL_FEATURE_RISCV_M           (1ULL << 0)   /* Integer multiply/divide extension */
+#define ANVIL_FEATURE_RISCV_A           (1ULL << 1)   /* Atomic extension */
+#define ANVIL_FEATURE_RISCV_F           (1ULL << 2)   /* Single-precision floating point */
+#define ANVIL_FEATURE_RISCV_D           (1ULL << 3)   /* Double-precision floating point */
+#define ANVIL_FEATURE_RISCV_C           (1ULL << 4)   /* Compressed instructions */
+#define ANVIL_FEATURE_RISCV_ZICSR       (1ULL << 5)   /* CSR instructions */
 
 /* ============================================================================
  * Feature Helper Macros

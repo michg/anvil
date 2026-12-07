@@ -22,7 +22,7 @@ static void print_usage(const char *prog)
     printf("                      c89, c90, c99, c11, c17, c23 (ISO standards)\n");
     printf("                      gnu89, gnu99, gnu11 (GNU extensions)\n");
     printf("  -arch=<arch>      Target architecture:\n");
-    printf("                      x86, x86_64, s370, s370_xa, s390, zarch\n");
+    printf("                      x86, x86_64, s370, s370_xa, s390, zarch, riscv32\n");
     printf("                      ppc32, ppc64, ppc64le, arm64, arm64_macos\n");
     printf("                      x86_64_windows (Windows x64, LLP64)\n");
     printf("  -O<level>         Optimization level (0, g, 1, 2, 3)\n");
@@ -69,6 +69,7 @@ static mcc_arch_t parse_arch(const char *name)
     if (strcmp(name, "ppc64le") == 0) return MCC_ARCH_PPC64LE;
     if (strcmp(name, "arm64") == 0 || strcmp(name, "aarch64") == 0) return MCC_ARCH_ARM64;
     if (strcmp(name, "arm64_macos") == 0 || strcmp(name, "macos") == 0) return MCC_ARCH_ARM64_MACOS;
+    if (strcmp(name, "riscv32") == 0 || strcmp(name, "rv32") == 0) return MCC_ARCH_RISCV32;
     return MCC_ARCH_COUNT; /* Invalid */
 }
 

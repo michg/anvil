@@ -42,6 +42,7 @@ static const char *arch_names[] = {
     [MCC_ARCH_ARM64] = "arm64",
     [MCC_ARCH_ARM64_MACOS] = "arm64-macos",
     [MCC_ARCH_X86_64_WINDOWS] = "x86_64_windows",
+    [MCC_ARCH_RISCV32] = "riscv32",
 };
 
 /*
@@ -416,6 +417,7 @@ anvil_arch_t mcc_arch_to_anvil(mcc_arch_t arch)
         case MCC_ARCH_PPC64LE:     return ANVIL_ARCH_PPC64LE;
         case MCC_ARCH_ARM64:       return ANVIL_ARCH_ARM64;
         case MCC_ARCH_ARM64_MACOS: return ANVIL_ARCH_ARM64;
+        case MCC_ARCH_RISCV32:     return ANVIL_ARCH_RISCV32;
         default:                   return ANVIL_ARCH_NONE;
     }
 }
