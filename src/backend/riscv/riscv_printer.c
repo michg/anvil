@@ -54,6 +54,7 @@ typedef struct {
     int saved_offsets[RISCV_NUM_SAVED];
     int outgoing_size;
     int frame_size;             /* the frame objects below s0, as a positive count */
+    anvil_cpu_features_t features; /* the CPU model's extensions (RV32M, ...) */
     bool has_frame;
     bool dynamic_frame;
     bool uses_fp;               /* s0 addresses the frame (not only the record) */
@@ -474,13 +475,33 @@ static void riscv_emit_binary(riscv_mir_emit_t *emit, size_t index, const anvil_
             return;
         }
         case ANVIL_MIR_OP_MUL:
-            /* RV32I has no multiply: the lowering makes every product a
-             * constant's, and a power of two is a shift. */
+            /* RV32M has a product in one instruction; without it the lowering
+             * calls __mulsi3, and a constant factor becomes a shift here. */
+            if (emit->features & ANVIL_FEATURE_RISCV_M) {
+                anvil_strbuf_appendf(&emit->code, "\tmul %s, %s, %s\n", dst, a, riscv_operand(emit, rhs, 1, &constant));
+                return;
+            }
             if (known && (riscv_is_power_of_two(constant) || riscv_is_power_of_two(-constant)) && constant != INT64_MIN) {
                 int shift = riscv_log2(constant < 0 ? -constant : constant);
                 anvil_strbuf_appendf(&emit->code, "\tslli %s, %s, %d\n", dst, a, shift);
                 if (constant < 0)
                     anvil_strbuf_appendf(&emit->code, "\tsub %s, %s, %s\n", dst, riscv_gpr_names[RISCV_ZERO_GPR], dst);
+                return;
+            }
+            emit->failed = true;
+            return;
+        case ANVIL_MIR_OP_SDIV:
+        case ANVIL_MIR_OP_UDIV:
+        case ANVIL_MIR_OP_SMOD:
+        case ANVIL_MIR_OP_UMOD:
+            /* RV32M divides in one instruction; without it the lowering calls
+             * the ilp32 helpers, and none of these reaches the printer. */
+            if (emit->features & ANVIL_FEATURE_RISCV_M) {
+                const char *op = info->op == ANVIL_MIR_OP_SDIV   ? "div"
+                                 : info->op == ANVIL_MIR_OP_UDIV ? "divu"
+                                 : info->op == ANVIL_MIR_OP_SMOD ? "rem"
+                                                                 : "remu";
+                anvil_strbuf_appendf(&emit->code, "\t%s %s, %s, %s\n", op, dst, a, riscv_operand(emit, rhs, 1, &constant));
                 return;
             }
             emit->failed = true;
@@ -871,6 +892,10 @@ static void riscv_emit_op(riscv_mir_emit_t *emit, size_t index, const anvil_mir_
         case ANVIL_MIR_OP_SHR:
         case ANVIL_MIR_OP_SAR:
         case ANVIL_MIR_OP_MUL:
+        case ANVIL_MIR_OP_SDIV:
+        case ANVIL_MIR_OP_UDIV:
+        case ANVIL_MIR_OP_SMOD:
+        case ANVIL_MIR_OP_UMOD:
             riscv_emit_binary(emit, index, info);
             break;
         case ANVIL_MIR_OP_NEG:
@@ -1052,6 +1077,7 @@ bool anvil_riscv_emit_mir(const riscv_target_desc_t *desc, const anvil_mir_func_
     memset(&emit, 0, sizeof(emit));
     emit.mir = mir;
     emit.desc = desc;
+    emit.features = anvil_mir_func_cpu_features(mir);
     emit.block = ANVIL_MIR_NO_BLOCK;
     anvil_strbuf_init(&emit.code);
     if (!emit.code.data)

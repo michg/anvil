@@ -464,9 +464,11 @@ int anvil_mir_add_frame_slot(anvil_mir_func_t *func,
  * the frame base plus the offset, or minus it when `record_end` (frames
  * addressed downward from a frame pointer: offsets[i] then receives the
  * slot's end, otherwise its start), the base lying `base_misalign` bytes
- * above a multiple of `max_align`.  Fails, rather than misplacing data,
- * when a slot needs more than `max_align` (what the target's stack
- * alignment guarantees) or the frame exceeds INT_MAX. */
+ * above a multiple of `max_align`.  A downward layout may begin below the
+ * base (`start` negative); an upward one requires `start` non-negative.
+ * Fails, rather than misplacing data, when a slot needs more than `max_align`
+ * (what the target's stack alignment guarantees) or the frame exceeds
+ * INT_MAX. */
 bool anvil_mir_layout_frame_slots(const anvil_mir_func_t *func,
                                   int start,
                                   uint32_t default_align,

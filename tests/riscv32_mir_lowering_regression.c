@@ -157,6 +157,77 @@ static void test_i64_helpers(void)
     rv_free(&env);
 }
 
+/* A general 32-bit product has no RV32I instruction: it becomes an ilp32
+ * __mulsi3 call, since only a power-of-two factor reduces to a shift. */
+static void test_i32_multiply(void)
+{
+    rv_env_t env = rv_new("mul32");
+    if (!env.mod) return;
+    anvil_type_t *integer = anvil_type_i32(env.ctx);
+    anvil_type_t *params[] = { integer, integer };
+    anvil_func_t *func = anvil_func_create(env.mod, "mul32", anvil_type_func(env.ctx, integer, params, 2, false), ANVIL_LINK_EXTERNAL);
+    CHECK(func != NULL, "mul32 created");
+    if (func) {
+        anvil_set_insert_point(env.ctx, anvil_func_get_entry(func));
+        anvil_value_t *product = anvil_build_mul(env.ctx, anvil_func_get_param(func, 0), anvil_func_get_param(func, 1), "product");
+        anvil_build_ret(env.ctx, product);
+        char *text = rv_emit(&env, "32-bit multiply");
+        if (text) {
+            check_contains(text, "call __mulsi3", "ilp32 32-bit multiply helper");
+            free(text);
+        }
+    }
+    rv_free(&env);
+}
+
+/* With the M extension the five arithmetic ops become single instructions
+ * (they otherwise call the ilp32 helpers or fail). */
+static void test_rv32m_arithmetic(void)
+{
+    rv_env_t env = rv_new("rv32m");
+    if (!env.mod) return;
+    anvil_cpu_model_t cpu;
+    if (!anvil_cpu_model_lookup(ANVIL_ARCH_RISCV32, "riscv32imac", &cpu) || anvil_ctx_set_cpu(env.ctx, cpu) != ANVIL_OK) {
+        CHECK(false, "riscv32imac model selected");
+        rv_free(&env);
+        return;
+    }
+    anvil_type_t *signed_int = anvil_type_i32(env.ctx);
+    anvil_type_t *unsigned_int = anvil_type_u32(env.ctx);
+    struct {
+        const char *name;
+        const char *insn;
+        anvil_type_t *type;
+        anvil_value_t *(*build)(anvil_ctx_t *, anvil_value_t *, anvil_value_t *, const char *);
+    } cases[] = {
+        { "rv32m_mul", "\tmul ", signed_int, anvil_build_mul },
+        { "rv32m_sdiv", "\tdiv ", signed_int, anvil_build_sdiv },
+        { "rv32m_udiv", "\tdivu ", unsigned_int, anvil_build_udiv },
+        { "rv32m_smod", "\trem ", signed_int, anvil_build_smod },
+        { "rv32m_umod", "\tremu ", unsigned_int, anvil_build_umod },
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        anvil_type_t *params[] = { cases[i].type, cases[i].type };
+        anvil_func_t *func = anvil_func_create(env.mod, cases[i].name, anvil_type_func(env.ctx, cases[i].type, params, 2, false), ANVIL_LINK_EXTERNAL);
+        if (!func) {
+            CHECK(false, "rv32m function created");
+            continue;
+        }
+        anvil_set_insert_point(env.ctx, anvil_func_get_entry(func));
+        anvil_value_t *result = cases[i].build(env.ctx, anvil_func_get_param(func, 0), anvil_func_get_param(func, 1), "result");
+        CHECK(result != NULL && anvil_build_ret(env.ctx, result), cases[i].name);
+    }
+    char *text = rv_emit(&env, "rv32m arithmetic");
+    if (text) {
+        for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+            check_contains(text, cases[i].insn, cases[i].name);
+            check_not_contains(text, "call __", "no run-time helper under RV32M");
+        }
+        free(text);
+    }
+    rv_free(&env);
+}
+
 static void test_memory_widths(void)
 {
     rv_env_t env = rv_new("memory");
@@ -379,6 +450,8 @@ int main(void)
     test_add_arguments();
     test_stack_arguments_and_call();
     test_i64_helpers();
+    test_i32_multiply();
+    test_rv32m_arithmetic();
     test_memory_widths();
     test_branch_and_select();
     test_loop_and_division();

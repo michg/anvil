@@ -590,7 +590,7 @@ bool anvil_mir_layout_frame_slots(const anvil_mir_func_t *func,
                                   int *offsets,
                                   int *end)
 {
-    if (!func || start < 0 || !end || (func->num_frame_slots && !offsets))
+    if (!func || (!record_end && start < 0) || !end || (func->num_frame_slots && !offsets))
         return false;
     int64_t offset = start;
     for (size_t i = 0; i < func->num_frame_slots; i++) {

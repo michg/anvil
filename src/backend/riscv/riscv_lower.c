@@ -76,12 +76,17 @@ static bool riscv_ensure_pair(riscv_mir_lower_t *lower, anvil_value_t *value, an
            anvil_lower_wide_put(&lower->base.pairs, value, *pair);
 }
 
-/* Division and modulo have no RV32I instruction (the CPU model's M
- * extension is not used yet): their run-time helpers are in the ilp32 libgcc
- * as well.  Multiplication is left to the printer's shift and add. */
+/* A base RV32I has no multiply, division or modulo: those become ilp32 libgcc
+ * run-time helpers (__mulsi3 and friends).  With the M extension (the CPU
+ * model carries ANVIL_FEATURE_RISCV_M) the printer emits mul/div/divu/rem/remu
+ * directly, so the operations fall through to the shared lowering and no helper
+ * is named.  The optimizer turns a power-of-two product into a shift and
+ * `x * (2^k - 1)` into shifts and a subtract before lowering, so a base
+ * product that reaches the helper is general. */
 static const char *riscv_scalar_helper(anvil_op_t op, anvil_cpu_features_t features)
 {
     switch (op) {
+        case ANVIL_OP_MUL: return (features & ANVIL_FEATURE_RISCV_M) ? NULL : "__mulsi3";
         case ANVIL_OP_SDIV: return (features & ANVIL_FEATURE_RISCV_M) ? NULL : "__divsi3";
         case ANVIL_OP_UDIV: return (features & ANVIL_FEATURE_RISCV_M) ? NULL : "__udivsi3";
         case ANVIL_OP_SMOD: return (features & ANVIL_FEATURE_RISCV_M) ? NULL : "__modsi3";
@@ -467,11 +472,15 @@ static bool riscv_ir_target_operation(anvil_ir_lower_t *base, anvil_instr_t *ins
         if (riscv_type_is_fp(instr->operands[operand]->type))
             return (*handled = true, false);
     }
-    if (instr->op == ANVIL_OP_SDIV || instr->op == ANVIL_OP_UDIV || instr->op == ANVIL_OP_SMOD || instr->op == ANVIL_OP_UMOD) {
-        if (!riscv_scalar_helper(instr->op, anvil_mir_func_cpu_features(lower->base.mir)))
-            return false;
-        *handled = true;
-        return riscv_lower_helper_binary(lower, instr);
+    /* RV32I has no multiply, division or modulo: without the M extension the
+     * operations call the ilp32 helpers; with it (the printer emits
+     * mul/div/divu/rem/remu) they fall through to the shared lowering. */
+    if (instr->op == ANVIL_OP_MUL || instr->op == ANVIL_OP_SDIV || instr->op == ANVIL_OP_UDIV || instr->op == ANVIL_OP_SMOD ||
+        instr->op == ANVIL_OP_UMOD) {
+        if (riscv_scalar_helper(instr->op, anvil_mir_func_cpu_features(lower->base.mir))) {
+            *handled = true;
+            return riscv_lower_helper_binary(lower, instr);
+        }
     }
     return false;
 }
