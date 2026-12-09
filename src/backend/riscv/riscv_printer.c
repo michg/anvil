@@ -31,8 +31,11 @@ enum { RISCV_NUM_SAVED = RISCV_GPR_S11 - RISCV_GPR_S1 + 1 };
 /* The printer temporaries: t3-t6, never in a value pool. */
 enum { RISCV_NUM_TEMPS = 4 };
 
-/* The frame, addressed from s0: saved registers and spill slots below the
- * caller's stack, the outgoing arguments above it, then the record. */
+/* The frame is one allocation of `frame_span` bytes below the caller's sp.
+ * s0 points into it so that every object has the same `s0 - offset` address
+ * with and without a dynamic alloca: below the record are the outgoing
+ * arguments, then the record (ra and the caller's s0), then the frame and
+ * spill slots downward, and s0 sits `fp_from_sp` bytes above sp. */
 enum {
     RISCV_RECORD_RA = 0,        /* the incoming ra, at s0 + 0 */
     RISCV_RECORD_FP = 4,        /* the caller's s0, at s0 + 4 */
@@ -53,10 +56,11 @@ typedef struct {
     int *spill_slot_offsets;
     int saved_offsets[RISCV_NUM_SAVED];
     int outgoing_size;
-    int frame_size;             /* the frame objects below s0, as a positive count */
+    int frame_span;             /* the whole allocation, a multiple of the stack align */
+    int fp_from_sp;             /* s0's offset from the allocated sp: -lo */
+    int located;                /* the offset from s0 of the caller's first stack word */
     anvil_cpu_features_t features; /* the CPU model's extensions (RV32M, ...) */
     bool has_frame;
-    bool dynamic_frame;
     bool uses_fp;               /* s0 addresses the frame (not only the record) */
     bool failed;
 } riscv_mir_emit_t;
@@ -220,8 +224,6 @@ static bool riscv_build_frame(riscv_mir_emit_t *emit)
         anvil_mir_instr_info_t info;
         if (!anvil_mir_get_instr_info(emit->mir, index, &info))
             return false;
-        if (info.op == ANVIL_MIR_OP_DYN_ALLOCA)
-            emit->dynamic_frame = true;
         if (info.op != ANVIL_MIR_OP_CALL_STACK_ARG)
             continue;
         anvil_mir_vreg_t value = info.num_uses ? anvil_mir_get_instr_use(emit->mir, index, 0) : ANVIL_MIR_NO_VREG;
@@ -234,14 +236,21 @@ static bool riscv_build_frame(riscv_mir_emit_t *emit)
     }
     emit->outgoing_size = riscv_align_up(emit->outgoing_size, RISCV_STACK_ALIGN);
 
-    /* Frame objects follow, downward: each slot ends at its recorded end. */
+    /* The slots are laid upward from s0 and addressed downward from there:
+     * a layer of slots at s0 - `end` .. s0, the saved registers below it.
+     * The frame slots come first, the spill slots below them. */
+    int lo = 0;
     emit->num_frame_slot_offsets = anvil_mir_num_frame_slots(emit->mir);
     if (emit->num_frame_slot_offsets > 0) {
         emit->frame_slot_offsets = calloc(emit->num_frame_slot_offsets, sizeof(*emit->frame_slot_offsets));
         if (!emit->frame_slot_offsets)
             return false;
-        if (!anvil_mir_layout_frame_slots(emit->mir, offset, 4, RISCV_STACK_ALIGN, 0, true, emit->frame_slot_offsets, &offset))
+        int end = 0;
+        if (!anvil_mir_layout_frame_slots(emit->mir, 0, 4, RISCV_STACK_ALIGN, 0, true, emit->frame_slot_offsets, &end))
             return false;
+        for (size_t i = 0; i < emit->num_frame_slot_offsets; i++)
+            emit->frame_slot_offsets[i] -= end;
+        lo = -end;
     }
 
     emit->num_spill_offsets = anvil_mir_num_spills(emit->mir);
@@ -249,23 +258,26 @@ static bool riscv_build_frame(riscv_mir_emit_t *emit)
         emit->spill_slot_offsets = calloc(emit->num_spill_offsets, sizeof(*emit->spill_slot_offsets));
         if (!emit->spill_slot_offsets)
             return false;
-    }
-    for (size_t i = 0; i < emit->num_spill_offsets; i++) {
-        anvil_mir_spill_slot_info_t slot;
-        if (!anvil_mir_get_spill_slot_info(emit->mir, (int)i, &slot))
+        int end = 0;
+        if (!anvil_mir_layout_spill_slots(emit->mir, 0, 4, RISCV_STACK_ALIGN, true, emit->spill_slot_offsets, &end))
             return false;
-        offset -= riscv_align_up(riscv_bytes(slot.size_bits), 4);
-        emit->spill_slot_offsets[i] = offset;
+        for (size_t i = 0; i < emit->num_spill_offsets; i++)
+            emit->spill_slot_offsets[i] -= end;
+        lo -= end;
     }
+    lo = offset < lo ? offset : lo;
 
-    /* The frame objects end the frame's negative part; the outgoing
-     * arguments and the record sit on top of the whole allocation, which
-     * keeps sp 16-byte aligned as the caller left it. */
-    int frame_bottom = offset < 0 ? -offset : 0;
-    int total = riscv_align_up(frame_bottom + emit->outgoing_size + RISCV_FRAME_HEADER, RISCV_STACK_ALIGN);
-    emit->frame_size = total - emit->outgoing_size - RISCV_FRAME_HEADER;
-    emit->has_frame = total > 0 || anvil_mir_needs_frame_record(emit->mir);
-    emit->uses_fp = offset < 0 || emit->num_frame_slot_offsets > 0;
+    /* s0 covers the slots and saved registers below it; the record, the
+     * outgoing arguments and a va_start save area above it move it down, so
+     * everything stays inside one 16-byte aligned allocation.  A function
+     * that neither records its caller nor calls anyone is a leaf: it keeps
+     * its slots at s0 and only the slots size its frame. */
+    int above = anvil_mir_needs_frame_record(emit->mir) ? emit->outgoing_size + RISCV_FRAME_HEADER : 0;
+    emit->fp_from_sp = riscv_align_up(riscv_align_up(-lo, RISCV_STACK_ALIGN) + above, RISCV_STACK_ALIGN);
+    emit->frame_span = riscv_align_up(emit->fp_from_sp + above, RISCV_STACK_ALIGN);
+    emit->located = above + (emit->frame_span - emit->fp_from_sp);
+    emit->has_frame = emit->frame_span > 0;
+    emit->uses_fp = lo < 0 || emit->num_frame_slot_offsets > 0;
     return true;
 }
 
@@ -293,14 +305,11 @@ static void riscv_address_from(riscv_mir_emit_t *emit, const char *reg, const ch
         riscv_load_from(emit, "addi", reg, base, offset);
 }
 
-/* A frame object: from s0 normally, from sp when the frame is dynamic
- * (s0 then marks the frame's top while sp moves under every allocation). */
+/* A frame object at s0 + `offset`.  Only a dynamic allocation moves sp, and
+ * it leaves s0 where it is. */
 static void riscv_frame_access(riscv_mir_emit_t *emit, const char *op, const char *reg, int64_t offset)
 {
-    if (emit->dynamic_frame)
-        riscv_load_from(emit, op, reg, riscv_gpr_names[RISCV_GPR_SP], offset - emit->frame_size);
-    else
-        riscv_load_from(emit, op, reg, riscv_gpr_names[emit->desc->fp_reg], offset);
+    riscv_load_from(emit, op, reg, riscv_gpr_names[emit->desc->fp_reg], offset);
 }
 
 /* sp + `bytes` (negative: sp - |bytes|), through a temporary when the
@@ -317,21 +326,19 @@ static void riscv_emit_sp_offset(riscv_mir_emit_t *emit, const char *op, int64_t
     anvil_strbuf_appendf(&emit->code, "\t%s %s, %s, %s\n", op, sp, sp, temp);
 }
 
-/* The record (ra and the caller's s0) at the top of the frame: from s0, or
- * from sp when the frame is dynamic.  Reading it writes ra and s0 only. */
+/* The record (ra and the caller's s0) at s0 + 0.  Reading it writes ra and
+ * s0 only. */
 static void riscv_emit_record(riscv_mir_emit_t *emit, const char *op, bool restore)
 {
     const char *ra = riscv_gpr_names[RISCV_GPR_RA];
     const char *fp = riscv_gpr_names[emit->desc->fp_reg];
-    const char *base = emit->dynamic_frame ? riscv_gpr_names[RISCV_GPR_SP] : fp;
-    int64_t record = emit->dynamic_frame ? emit->frame_size : 0;
     if (restore) {
-        riscv_load_from(emit, op, fp, base, record + RISCV_RECORD_FP);
-        riscv_load_from(emit, op, ra, base, record + RISCV_RECORD_RA);
+        riscv_load_from(emit, op, fp, fp, RISCV_RECORD_FP);
+        riscv_load_from(emit, op, ra, fp, RISCV_RECORD_RA);
         return;
     }
-    riscv_load_from(emit, op, ra, base, record + RISCV_RECORD_RA);
-    riscv_load_from(emit, op, fp, base, record + RISCV_RECORD_FP);
+    riscv_load_from(emit, op, ra, fp, RISCV_RECORD_RA);
+    riscv_load_from(emit, op, fp, fp, RISCV_RECORD_FP);
 }
 
 static void riscv_emit_prologue(riscv_mir_emit_t *emit)
@@ -341,9 +348,9 @@ static void riscv_emit_prologue(riscv_mir_emit_t *emit)
     if (!emit->has_frame)
         return;
 
-    riscv_emit_sp_offset(emit, "sub", -(int64_t)emit->frame_size);
-    if (!emit->dynamic_frame && emit->uses_fp)
-        anvil_strbuf_appendf(&emit->code, "\tmv %s, sp\n", riscv_gpr_names[emit->desc->fp_reg]);
+    riscv_emit_sp_offset(emit, "sub", -(int64_t)emit->frame_span);
+    if (emit->uses_fp)
+        riscv_address_from(emit, riscv_gpr_names[emit->desc->fp_reg], riscv_gpr_names[RISCV_GPR_SP], emit->fp_from_sp);
     riscv_emit_record(emit, "sw", false);
 
     for (int index = 0; index < RISCV_NUM_SAVED; index++)
@@ -388,7 +395,7 @@ static void riscv_emit_epilogue(riscv_mir_emit_t *emit)
             riscv_frame_access(emit, "lw", riscv_gpr_names[RISCV_GPR_S1 + index], emit->saved_offsets[index]);
 
     riscv_emit_record(emit, "lw", true);
-    riscv_emit_sp_offset(emit, "add", emit->frame_size);
+    riscv_emit_sp_offset(emit, "add", emit->frame_span);
     anvil_strbuf_append(&emit->code, "\tret\n");
 }
 
@@ -861,6 +868,34 @@ static void riscv_emit_call(riscv_mir_emit_t *emit, size_t index, const anvil_mi
         anvil_strbuf_appendf(&emit->code, "\tjalr %s\n", riscv_gpr_names[emit->desc->indirect_call_reg]);
 }
 
+/* va_start: spill a0-a5 into the save area, then fill the cursor state
+ * { void *stack; void *top; int offset } that follows it in the same frame
+ * slot, and return its address.  top addresses a0; offset is the byte index
+ * of the first unnamed register (24 or more when the named parameters used
+ * them all, so the cursor reads from stack straight away). */
+static void riscv_emit_va_start(riscv_mir_emit_t *emit, const anvil_mir_instr_info_t *info)
+{
+    if (info->frame_slot < 0 || (size_t)info->frame_slot >= emit->num_frame_slot_offsets) {
+        emit->failed = true;
+        return;
+    }
+    int64_t base = emit->frame_slot_offsets[info->frame_slot];
+    int64_t save = base;
+    int64_t state = base + (int64_t)emit->desc->num_gpr_args * 4;
+    const char *dst = riscv_reg_name(emit, info->def);
+    for (int arg = 0; arg < emit->desc->num_gpr_args; arg++)
+        riscv_frame_access(emit, "sw", riscv_gpr_names[RISCV_GPR_A0 + arg], save + arg * 4);
+    int64_t stack = emit->located;
+    const char *fp = riscv_gpr_names[emit->desc->fp_reg];
+    riscv_address_from(emit, riscv_temp(0), fp, stack);
+    riscv_frame_access(emit, "sw", riscv_temp(0), state);
+    riscv_address_from(emit, riscv_temp(0), fp, save);
+    riscv_frame_access(emit, "sw", riscv_temp(0), state + 4);
+    riscv_load_imm(emit, riscv_temp(0), (int64_t)info->named_gpr * 4);
+    riscv_frame_access(emit, "sw", riscv_temp(0), state + 8);
+    riscv_address_from(emit, dst, fp, state);
+}
+
 static void riscv_emit_op(riscv_mir_emit_t *emit, size_t index, const anvil_mir_instr_info_t *info)
 {
     switch (info->op) {
@@ -951,10 +986,7 @@ static void riscv_emit_op(riscv_mir_emit_t *emit, size_t index, const anvil_mir_
             }
             const char *dst = riscv_reg_name(emit, info->def);
             int64_t offset = emit->frame_slot_offsets[info->frame_slot];
-            if (emit->dynamic_frame)
-                riscv_address_from(emit, dst, riscv_gpr_names[RISCV_GPR_SP], offset - emit->frame_size);
-            else
-                riscv_address_from(emit, dst, riscv_gpr_names[emit->desc->fp_reg], offset);
+            riscv_address_from(emit, dst, riscv_gpr_names[emit->desc->fp_reg], offset);
             break;
         }
         case ANVIL_MIR_OP_DYN_ALLOCA: {
@@ -973,7 +1005,7 @@ static void riscv_emit_op(riscv_mir_emit_t *emit, size_t index, const anvil_mir_
             anvil_strbuf_appendf(&emit->code, "\taddi %s, %s, 15\n", temp, temp);
             anvil_strbuf_appendf(&emit->code, "\tandi %s, %s, -16\n", temp, temp);
             anvil_strbuf_appendf(&emit->code, "\tsub %s, %s, %s\n", riscv_gpr_names[RISCV_GPR_SP], riscv_gpr_names[RISCV_GPR_SP], temp);
-            riscv_address_from(emit, dst, riscv_gpr_names[RISCV_GPR_SP], emit->frame_size);
+            riscv_address_from(emit, dst, riscv_gpr_names[RISCV_GPR_SP], emit->frame_span);
             break;
         }
         case ANVIL_MIR_OP_INCOMING_STACK_ARG: {
@@ -982,16 +1014,19 @@ static void riscv_emit_op(riscv_mir_emit_t *emit, size_t index, const anvil_mir_
                 emit->failed = true;
                 break;
             }
-            /* The caller's first stack word sits just above the outgoing
-             * argument area: at the top of the frame, in the caller's. */
+            /* The caller's first stack word sits just above the record, in
+             * the caller's frame. */
             const char *dst = riscv_reg_name(emit, info->def);
-            int64_t offset = emit->frame_size + emit->outgoing_size + RISCV_FRAME_HEADER + info->imm;
+            int64_t offset = emit->located + info->imm;
             riscv_load_from(emit, riscv_load_op(riscv_bytes(def_info->size_bits), def_info->is_signed), dst,
                             riscv_gpr_names[emit->desc->fp_reg], offset);
             break;
         }
         case ANVIL_MIR_OP_CALL:
             riscv_emit_call(emit, index, info);
+            break;
+        case ANVIL_MIR_OP_VA_START:
+            riscv_emit_va_start(emit, info);
             break;
         case ANVIL_MIR_OP_CALL_STACK_ARG:
             riscv_emit_call_stack_arg(emit, index, info);

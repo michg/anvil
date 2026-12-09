@@ -74,6 +74,12 @@ uint64_t riscv_printer_scratch(const riscv_target_desc_t *desc);
 /* Source IR to MachineIR; NULL when the function cannot be lowered. */
 anvil_mir_func_t *anvil_riscv_lower_func(const riscv_target_desc_t *desc, anvil_func_t *func);
 
+/* Variadic cursors (ILP32): a state struct of the first stack argument, the
+ * register save area and the byte offset into it. */
+anvil_value_t *anvil_riscv_build_va_arg(anvil_backend_t *be, anvil_value_t *storage, anvil_type_t *type, const char *name);
+anvil_value_t *anvil_riscv_build_va_copy(anvil_backend_t *be, anvil_value_t *cursor, const char *name);
+bool anvil_riscv_build_va_copy_into(anvil_backend_t *be, anvil_value_t *destination, anvil_value_t *cursor);
+
 /* Legality for the target, then allocation and spill materialization. */
 bool anvil_riscv_regalloc_mir(const riscv_target_desc_t *desc, anvil_mir_func_t *mir);
 

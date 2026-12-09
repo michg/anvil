@@ -2,11 +2,12 @@
  * Regression tests for the RISC-V RV32 backend: IR -> MachineIR, allocation
  * and the GAS printer, on the shapes an ilp32 target has to get right
  * (argument registers, stack arguments, calls, 64-bit pairs through the
- * run-time helpers, loads and stores of every width, branches).
+ * run-time helpers, loads and stores of every width, branches, the frame).
  */
 
 #include "platform/host.h"
 #include <anvil/anvil.h>
+#include <anvil/anvil_machine.h>
 
 #include <stdint.h>
 #include <stdio.h>
@@ -445,6 +446,132 @@ static void test_pointer_word_casts(void)
     rv_free(&env);
 }
 
+/* A variadic callee lowers va_start to a register save area and a cursor
+ * state, and va_arg/va_copy through the backend hooks (no longer rejected). */
+static void test_variadic_callee(void)
+{
+    rv_env_t env = rv_new("varargs");
+    if (!env.mod) return;
+    anvil_type_t *integer = anvil_type_i32(env.ctx);
+    anvil_type_t *params[] = { integer };
+    anvil_func_t *func = anvil_func_create(env.mod, "sum", anvil_type_func(env.ctx, integer, params, 1, true), ANVIL_LINK_EXTERNAL);
+    CHECK(func != NULL, "sum created");
+    if (func) {
+        anvil_set_insert_point(env.ctx, anvil_func_get_entry(func));
+        anvil_value_t *cursor = anvil_build_va_start(env.ctx, "va.start");
+        CHECK(cursor != NULL, "va_start built");
+        anvil_value_t *copy = anvil_build_va_copy(env.ctx, cursor, "va.copy");
+        CHECK(copy != NULL, "va_copy built");
+        anvil_type_t *list_type = anvil_type_ptr(env.ctx, anvil_type_i8(env.ctx));
+        anvil_value_t *storage = anvil_build_alloca(env.ctx, list_type, "va.list");
+        CHECK(storage != NULL && copy != NULL && anvil_build_store(env.ctx, copy, storage), "va_list stored");
+        anvil_value_t *arg = anvil_build_va_arg(env.ctx, storage, integer, "va.arg");
+        CHECK(arg != NULL, "va_arg built");
+        anvil_build_ret(env.ctx, arg ? anvil_build_load(env.ctx, integer, arg, "value") : anvil_func_get_param(func, 0));
+        char *text = rv_emit(&env, "variadic callee");
+        if (text) {
+            /* The named parameter is a0: the first unnamed argument starts at
+             * offset 4 in the save area. */
+            check_contains(text, "sw a0, ", "variadic save area holds the argument registers");
+            free(text);
+        }
+    }
+    rv_free(&env);
+}
+
+/* Every frame object sits inside the one allocation the prologue makes:
+ * the frame slot, the spill slots beside it, the record on top of both, and
+ * s0 far enough above sp for the slots and the record. */
+static void test_frame_layout(void)
+{
+    rv_env_t env = rv_new("frame");
+    if (!env.mod) return;
+    anvil_ctx_t *ctx = env.ctx;
+    anvil_type_t *integer = anvil_type_i32(ctx);
+    anvil_func_t *func = anvil_func_create(env.mod, "frame", anvil_type_func(ctx, integer, &integer, 1, false), ANVIL_LINK_EXTERNAL);
+    CHECK(func != NULL, "frame layout: function created");
+    if (func) {
+        anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+        anvil_value_t *param = anvil_func_get_param(func, 0);
+        /* Twelve divisions make every one of them live at once: more values
+         * than the register pool holds, so allocation spills some, and the
+         * array before their use forces the spills across it. */
+        anvil_value_t *kept[12];
+        for (size_t i = 0; i < 12; i++)
+            kept[i] = anvil_build_sdiv(ctx, param, anvil_const_i32(ctx, (int32_t)(3 + i)), "kept");
+        anvil_value_t *array = anvil_build_alloca(ctx, anvil_type_array(ctx, integer, 32), "array");
+        anvil_value_t *indices[] = { anvil_const_i32(ctx, 31) };
+        anvil_value_t *last = anvil_build_gep(ctx, integer, array, indices, 1, "last");
+        anvil_build_store(ctx, anvil_const_i32(ctx, -5), last);
+        anvil_value_t *total = kept[0];
+        for (size_t i = 1; i < 12; i++)
+            total = anvil_build_add(ctx, total, kept[i], "total");
+        anvil_value_t *mixed = anvil_build_xor(ctx, total, param, "mixed");
+        anvil_value_t *shifts[] = { anvil_build_shl(ctx, mixed, anvil_const_i32(ctx, 1), "shl"),
+                                    anvil_build_shr(ctx, mixed, anvil_const_i32(ctx, 2), "shr"),
+                                    anvil_build_neg(ctx, mixed, "neg") };
+        anvil_build_ret(ctx, anvil_build_or(ctx, anvil_build_and(ctx, shifts[0], shifts[1], "low"), shifts[2], "out"));
+
+        char *text = NULL;
+        size_t length = 0;
+        anvil_error_t error = anvil_module_codegen(env.mod, &text, &length);
+        CHECK(error == ANVIL_OK && text, "frame layout: function printed");
+        if (text) {
+            check_contains(text, "s0", "frame layout: s0 base");
+            const char *line = strstr(text, "sp, sp, -");
+            long span = line ? strtol(line + strlen("sp, sp, -"), NULL, 10) : 0;
+            const char *place = strstr(text, "addi s0, sp, ");
+            long fp = place ? strtol(place + strlen("addi s0, sp, "), NULL, 10) : 0;
+            CHECK(line != NULL && span > 0 && span % 16 == 0, "frame layout: allocation is a 16-byte multiple");
+            CHECK(place != NULL, "frame layout: s0 placed in the allocation");
+            check_contains(text, "sw ra, 0(s0)", "frame layout: record at s0");
+            check_contains(text, "sw s0, 4(s0)", "frame layout: saved s0 in the record");
+            check_contains(text, "addi sp, sp, ", "frame layout: epilogue releases the allocation");
+            CHECK(fp >= 128 + 16, "frame layout: s0 above the array slot");
+            CHECK(fp + 8 <= span, "frame layout: record inside the allocation");
+            /* Every s0-relative offset a store, load or address uses lies in
+             * [sp, old sp): below is the caller's, above is the record. */
+            for (const char *at = strstr(text, "(s0)"); at; at = strstr(at + 5, "(s0)")) {
+                const char *scan = at;
+                while (scan > text && scan[-1] != ' ' && scan[-1] != '	')
+                    scan--;
+                long offset = strtol(scan, NULL, 10);
+                CHECK(fp + offset >= 0 && fp + offset < span, "frame layout: slot inside the allocation");
+            }
+            free(text);
+        }
+    }
+    rv_free(&env);
+}
+
+static void test_dynamic_alloca_frame(void)
+{
+    rv_env_t env = rv_new("dynframe");
+    if (!env.mod) return;
+    anvil_ctx_t *ctx = env.ctx;
+    anvil_type_t *integer = anvil_type_i32(ctx);
+    anvil_type_t *params[] = { integer };
+    anvil_func_t *func = anvil_func_create(env.mod, "dynframe", anvil_type_func(ctx, integer, params, 1, false), ANVIL_LINK_EXTERNAL);
+    if (func) {
+        anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+        anvil_value_t *local = anvil_build_alloca(ctx, integer, "local");
+        anvil_build_store(ctx, anvil_func_get_param(func, 0), local);
+        anvil_value_t *block = anvil_build_alloca_dyn(ctx, integer, anvil_func_get_param(func, 0), "block");
+        anvil_build_store(ctx, anvil_const_i32(ctx, 7), block);
+        anvil_value_t *loaded = anvil_build_load(ctx, integer, local, "loaded");
+        anvil_value_t *stored = anvil_build_load(ctx, integer, block, "stored");
+        anvil_build_ret(ctx, anvil_build_add(ctx, loaded, stored, "sum"));
+        char *text = rv_emit(&env, "dynamic alloca frame");
+        if (text) {
+            check_contains(text, "addi s0, sp, ", "dynamic alloca frame: s0 placed once");
+            check_contains(text, "\taddi ", "dynamic alloca frame: the block is addressed from sp");
+            check_contains(text, "sub sp, sp, ", "dynamic alloca frame: the block drops sp");
+            free(text);
+        }
+    }
+    rv_free(&env);
+}
+
 int main(void)
 {
     test_add_arguments();
@@ -457,7 +584,10 @@ int main(void)
     test_loop_and_division();
     test_diamond_phi();
     test_pointer_word_casts();
+    test_variadic_callee();
     test_register_pressure();
+    test_frame_layout();
+    test_dynamic_alloca_frame();
 
     if (failures) {
         fprintf(stderr, "RISC-V RV32 backend: %d failure(s)\n", failures);

@@ -4,6 +4,7 @@
 
 #include "../common/gnu_data.h"
 #include "../common/obj_format.h"
+#include "../common/va_cursor.h"
 #include "riscv_internal.h"
 #include "riscv_target.h"
 
@@ -188,6 +189,123 @@ static anvil_error_t riscv_codegen_func(anvil_backend_t *be, anvil_func_t *func,
     return riscv_emit_func(be, func, output, len);
 }
 
+/* The va_list cursor state riscv_emit_va_start fills: the first incoming
+ * stack argument, the register save area (a0-a5), and the byte offset of the
+ * next unnamed argument into it (24 or more: read from the stack). */
+static anvil_type_t *riscv_va_state_type(anvil_ctx_t *ctx)
+{
+    anvil_type_t *pointer = anvil_type_ptr(ctx, anvil_type_i8(ctx));
+    anvil_type_t *fields[] = { pointer, pointer, anvil_type_i32(ctx) };
+    return anvil_type_struct(ctx, NULL, fields, 3);
+}
+
+/* The next unnamed argument through `storage` (a va_list, an i8**): its
+ * register-save slot while unnamed registers remain, else the stack.  A
+ * 64-bit scalar takes an 8-byte slot at an even register; an aggregate
+ * arrives by reference (one slot holding its address). */
+anvil_value_t *anvil_riscv_build_va_arg(anvil_backend_t *be, anvil_value_t *storage, anvil_type_t *type, const char *name)
+{
+    anvil_ctx_t *ctx = be->ctx;
+    anvil_type_t *byte = anvil_type_i8(ctx);
+    anvil_type_t *pointer = anvil_type_ptr(ctx, byte);
+    if (!storage || !anvil_types_equal(storage->type, anvil_type_ptr(ctx, pointer)) || !anvil_va_arg_type_ok(type)) {
+        anvil_set_error(ctx, ANVIL_ERR_INVALID_TYPE, "RISC-V va_arg requires an i8** cursor and a scalar or a sized aggregate");
+        return NULL;
+    }
+
+    bool aggregate = type->kind == ANVIL_TYPE_STRUCT || type->kind == ANVIL_TYPE_ARRAY;
+    bool scalar64 = !aggregate && type->size > 4;
+    unsigned slot = aggregate ? 4 : (scalar64 ? 8 : 4);
+    unsigned register_limit = (unsigned)((const riscv_backend_t *)be->priv)->desc->num_gpr_args * 4;
+
+    anvil_type_t *state_type = riscv_va_state_type(ctx);
+    if (!state_type)
+        return NULL;
+    anvil_type_t *i32 = anvil_type_i32(ctx), *u32 = anvil_type_u32(ctx);
+    anvil_value_t *state = anvil_build_bitcast(ctx, anvil_build_load(ctx, pointer, storage, "va.cursor"), anvil_type_ptr(ctx, state_type), "va.state");
+    anvil_value_t *stack_address = anvil_build_struct_gep(ctx, state_type, state, 0, "va.stack.address");
+    anvil_value_t *top_address = anvil_build_struct_gep(ctx, state_type, state, 1, "va.top.address");
+    anvil_value_t *offset_address = anvil_build_struct_gep(ctx, state_type, state, 2, "va.offset.address");
+    anvil_value_t *stack = anvil_build_load(ctx, pointer, stack_address, "va.stack");
+    anvil_value_t *top = anvil_build_load(ctx, pointer, top_address, "va.top");
+    anvil_value_t *offset = anvil_build_load(ctx, i32, offset_address, "va.offset");
+    if (!state || !stack || !top || !offset)
+        return NULL;
+
+    /* A 64-bit value starts at an even register, as the caller placed it. */
+    if (scalar64)
+        offset = anvil_build_and(ctx, anvil_build_add(ctx, offset, anvil_const_i32(ctx, 7), "va.offset.up"),
+                                 anvil_const_i32(ctx, -8), "va.offset.even");
+    anvil_value_t *available = anvil_build_cmp_le(ctx, anvil_build_add(ctx, offset, anvil_const_i32(ctx, (int32_t)slot), "va.offset.end"),
+                                                  anvil_const_i32(ctx, (int32_t)register_limit), "va.register.available");
+    anvil_value_t *register_pointer = anvil_build_gep(ctx, byte, top, &offset, 1, "va.register");
+
+    /* The stack cursor steps to an 8-byte boundary for a 64-bit value. */
+    anvil_value_t *stack_pointer = stack;
+    if (scalar64) {
+        anvil_value_t *raw = anvil_build_ptrtoint(ctx, stack, u32, "va.stack.raw");
+        raw = anvil_build_and(ctx, anvil_build_add(ctx, raw, anvil_const_u32(ctx, 7), "va.stack.up"), anvil_const_u32(ctx, ~UINT32_C(7)), "va.stack.aligned");
+        stack_pointer = anvil_build_inttoptr(ctx, raw, pointer, "va.stack.object");
+    }
+    anvil_value_t *address = anvil_build_select(ctx, available, register_pointer, stack_pointer, "va.argument");
+    anvil_value_t *step = anvil_const_i32(ctx, (int32_t)slot);
+    anvil_value_t *next_offset = anvil_build_select(ctx, available, anvil_build_add(ctx, offset, step, "va.offset.next"),
+                                                    anvil_const_i32(ctx, (int32_t)register_limit), "va.offset.selected");
+    anvil_value_t *stack_step = anvil_const_i32(ctx, (int32_t)slot);
+    anvil_value_t *next_stack = anvil_build_select(ctx, available, stack, anvil_build_gep(ctx, byte, stack_pointer, &stack_step, 1, "va.stack.next"),
+                                                   "va.stack.selected");
+    if (!anvil_build_store(ctx, next_offset, offset_address) || !anvil_build_store(ctx, next_stack, stack_address))
+        return NULL;
+
+    if (aggregate) {
+        anvil_value_t *object = anvil_build_load(ctx, pointer, anvil_build_bitcast(ctx, address, anvil_type_ptr(ctx, pointer), "va.reference.slot"),
+                                                 "va.reference");
+        return object ? anvil_build_bitcast(ctx, object, anvil_type_ptr(ctx, type), name) : NULL;
+    }
+    return anvil_build_bitcast(ctx, address, anvil_type_ptr(ctx, type), name);
+}
+
+anvil_value_t *anvil_riscv_build_va_copy(anvil_backend_t *be, anvil_value_t *cursor, const char *name)
+{
+    anvil_ctx_t *ctx = be->ctx;
+    anvil_type_t *pointer = anvil_type_ptr(ctx, anvil_type_i8(ctx));
+    if (!cursor || !anvil_types_equal(cursor->type, pointer)) {
+        anvil_set_error(ctx, ANVIL_ERR_INVALID_TYPE, "RISC-V va_copy requires an i8* cursor");
+        return NULL;
+    }
+    anvil_type_t *state_type = riscv_va_state_type(ctx);
+    if (!state_type)
+        return NULL;
+    anvil_value_t *copy = anvil_build_alloca(ctx, state_type, "va.copy.state");
+    if (!copy || !anvil_riscv_build_va_copy_into(be, copy, cursor))
+        return NULL;
+    return anvil_build_bitcast(ctx, copy, pointer, name);
+}
+
+bool anvil_riscv_build_va_copy_into(anvil_backend_t *be, anvil_value_t *destination, anvil_value_t *cursor)
+{
+    anvil_ctx_t *ctx = be->ctx;
+    anvil_type_t *pointer = anvil_type_ptr(ctx, anvil_type_i8(ctx));
+    if (!cursor || !anvil_types_equal(cursor->type, pointer)) {
+        anvil_set_error(ctx, ANVIL_ERR_INVALID_TYPE, "RISC-V va_copy_into requires an i8* cursor");
+        return false;
+    }
+    anvil_type_t *state_type = riscv_va_state_type(ctx);
+    if (!state_type)
+        return false;
+    anvil_value_t *to_state = anvil_build_bitcast(ctx, destination, anvil_type_ptr(ctx, state_type), "va.copy.destination");
+    anvil_value_t *from_state = anvil_build_bitcast(ctx, cursor, anvil_type_ptr(ctx, state_type), "va.copy.source");
+    for (size_t field = 0; field < 3; field++) {
+        anvil_value_t *from = anvil_build_struct_gep(ctx, state_type, from_state, field, "va.copy.from");
+        anvil_value_t *to = anvil_build_struct_gep(ctx, state_type, to_state, field, "va.copy.to");
+        anvil_value_t *value = anvil_build_load(ctx, state_type->data.struc.fields[field], from, "va.copy.field");
+        if (!value || !anvil_build_store(ctx, value, to))
+            return false;
+    }
+    return true;
+}
+
+
 const anvil_backend_ops_t anvil_backend_riscv32 = {
     .name = "RISC-V RV32I",
     .arch = ANVIL_ARCH_RISCV32,
@@ -197,6 +315,9 @@ const anvil_backend_ops_t anvil_backend_riscv32 = {
     .codegen_module = riscv_codegen_module,
     .codegen_func = riscv_codegen_func,
     .get_arch_info = riscv_get_arch_info,
+    .build_va_arg = anvil_riscv_build_va_arg,
+    .build_va_copy = anvil_riscv_build_va_copy,
+    .build_va_copy_into = anvil_riscv_build_va_copy_into,
     .param_attr_support = (1u << ANVIL_PARAM_BYVAL) | (1u << ANVIL_PARAM_SRET),
     .abi_support = (1u << ANVIL_ABI_SYSV),
 };

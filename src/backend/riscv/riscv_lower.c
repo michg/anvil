@@ -26,6 +26,7 @@ typedef struct {
     anvil_ir_lower_t base;
     const riscv_target_desc_t *desc;
     anvil_mir_vreg_t sret_object;
+    unsigned named_gpr;             /* argument registers the named parameters consumed */
     bool sret;
     bool failed;
 } riscv_mir_lower_t;
@@ -240,6 +241,9 @@ static bool riscv_lower_params(riscv_mir_lower_t *lower)
                 return false;
         }
     }
+    /* Where the unnamed arguments begin: the next free argument register (or
+     * past them, when the named parameters filled the six registers). */
+    lower->named_gpr = state.next_arg < RISCV_NUM_ARG_REGS ? (unsigned)state.next_arg : RISCV_NUM_ARG_REGS;
     return true;
 }
 
@@ -485,15 +489,35 @@ static bool riscv_ir_target_operation(anvil_ir_lower_t *base, anvil_instr_t *ins
     return false;
 }
 
-/* What the shared lowering leaves to the target: calls and returns.  The
- * atomics and VA_START have no RV32I form here (a variadic function is
- * rejected before lowering), so they fail. */
+/* Variadic callee state: the register save area (a0-a5, 24 bytes) directly
+ * followed by the cursor state { void *stack; void *top; int offset }.  One
+ * frame slot holds both so their addresses are a fixed offset apart. */
+enum { RISCV_VA_SAVE_BYTES = RISCV_NUM_ARG_REGS * 4, RISCV_VA_STATE_BYTES = 12, RISCV_VA_SLOT_BYTES = RISCV_VA_SAVE_BYTES + RISCV_VA_STATE_BYTES };
+
+static bool riscv_lower_va_start(riscv_mir_lower_t *lower, anvil_instr_t *instr)
+{
+    if (!instr->result || !lower->base.func->type->data.func.variadic)
+        return false;
+    anvil_mir_vreg_t def = riscv_add_vreg_for_type(lower, instr->result->type);
+    int slot = anvil_mir_add_frame_slot(lower->base.mir, RISCV_VA_SLOT_BYTES, 4);
+    if (def == ANVIL_MIR_NO_VREG || slot < 0 ||
+        !anvil_mir_add_va_start(lower->base.mir, def, slot, lower->named_gpr, 0, 0))
+        return false;
+    /* The emitter builds addresses in the printer temporaries. */
+    return riscv_declare_printer_scratch(lower, anvil_mir_num_instrs(lower->base.mir) - 1) &&
+           anvil_lower_vreg_put(&lower->base.values, instr->result, def);
+}
+
+/* What the shared lowering leaves to the target: calls, returns and the
+ * variadic cursor start.  The atomics have no RV32I form here, so they fail. */
 static bool riscv_ir_target_instr(anvil_ir_lower_t *base, anvil_instr_t *instr)
 {
     riscv_mir_lower_t *lower = (riscv_mir_lower_t *)base;
     switch (instr->op) {
     case ANVIL_OP_CALL:
         return riscv_lower_call(lower, instr);
+    case ANVIL_OP_VA_START:
+        return riscv_lower_va_start(lower, instr);
     case ANVIL_OP_RET:
         if (instr->num_operands == 0)
             return riscv_add_return(lower, NULL);
@@ -529,8 +553,6 @@ anvil_mir_func_t *anvil_riscv_lower_func(const riscv_target_desc_t *desc, anvil_
     anvil_type_t *func_type = func->type;
     if (func_type->data.func.cc != ANVIL_CC_DEFAULT && func_type->data.func.cc != ANVIL_CC_SYSV &&
         func_type->data.func.cc != ANVIL_CC_CDECL)
-        return NULL;
-    if (func_type->data.func.variadic)
         return NULL;
     if (func_type->data.func.ret && (riscv_type_is_fp(func_type->data.func.ret) || func_type->data.func.ret->kind == ANVIL_TYPE_VECTOR))
         return NULL;
