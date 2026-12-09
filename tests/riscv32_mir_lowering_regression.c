@@ -572,9 +572,44 @@ static void test_dynamic_alloca_frame(void)
     rv_free(&env);
 }
 
+/* A sub-word parameter (i8/i16) arrives in a full argument register but its
+ * value keeps the parameter's own width; the incoming COPY must match it so
+ * the MachineIR verifier and the allocator accept the function. */
+static void test_narrow_parameters(void)
+{
+    rv_env_t env = rv_new("narrow");
+    if (!env.mod) return;
+    anvil_ctx_t *ctx = env.ctx;
+    anvil_type_t *integer = anvil_type_i32(ctx);
+    anvil_type_t *byte = anvil_type_i8(ctx);
+    anvil_type_t *short_type = anvil_type_i16(ctx);
+    /* i8/i16 scalar parameters: the incoming argument must keep the
+     * parameter's own width so the COPY passes the MachineIR verifier. */
+    anvil_type_t *params[] = { byte, short_type };
+    anvil_func_t *func = anvil_func_create(env.mod, "narrow", anvil_type_func(ctx, integer, params, 2, false), ANVIL_LINK_EXTERNAL);
+    if (func) {
+        anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+        anvil_value_t *slot8 = anvil_build_alloca(ctx, byte, "slot8");
+        anvil_value_t *slot16 = anvil_build_alloca(ctx, short_type, "slot16");
+        anvil_build_store(ctx, anvil_func_get_param(func, 0), slot8);
+        anvil_build_store(ctx, anvil_func_get_param(func, 1), slot16);
+        anvil_value_t *b = anvil_build_load(ctx, byte, slot8, "b");
+        anvil_value_t *s = anvil_build_load(ctx, short_type, slot16, "s");
+        anvil_build_ret(ctx, anvil_build_add(ctx, anvil_build_sext(ctx, b, integer, "bw"), anvil_build_zext(ctx, s, integer, "sw"), "sum"));
+        char *text = rv_emit(&env, "narrow parameters");
+        if (text) {
+            check_contains(text, "narrow:", "narrow parameters: function emits");
+            check_contains(text, "ret", "narrow parameters: returns");
+            free(text);
+        }
+    }
+    rv_free(&env);
+}
+
 int main(void)
 {
     test_add_arguments();
+    test_narrow_parameters();
     test_stack_arguments_and_call();
     test_i64_helpers();
     test_i32_multiply();

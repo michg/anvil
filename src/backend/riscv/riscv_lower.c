@@ -203,7 +203,7 @@ static anvil_mir_vreg_t riscv_lower_param_word(riscv_mir_lower_t *lower, riscv_a
     if (loc.reg < 0)
         return anvil_mir_add_instr_imm(lower->base.mir, ANVIL_MIR_OP_INCOMING_STACK_ARG, value, loc.offset) ? value : ANVIL_MIR_NO_VREG;
 
-    anvil_mir_vreg_t incoming = anvil_mir_add_vreg_typed(lower->base.mir, ANVIL_MIR_REG_GPR, 32, is_signed);
+    anvil_mir_vreg_t incoming = anvil_mir_add_vreg_typed(lower->base.mir, ANVIL_MIR_REG_GPR, bits, is_signed);
     anvil_mir_vreg_t uses[] = { incoming };
     if (incoming == ANVIL_MIR_NO_VREG || !anvil_mir_set_fixed_reg(lower->base.mir, incoming, loc.reg) ||
         !anvil_mir_set_live_in(lower->base.mir, incoming, true) ||
