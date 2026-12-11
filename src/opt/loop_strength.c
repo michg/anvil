@@ -1159,7 +1159,11 @@ static anvil_pass_result_t share_lockstep_index(anvil_func_t *func, const anvil_
         if (!phi->result || phi->result->type->kind != ANVIL_TYPE_PTR || !phi_values(phi, preheader, latch, &start, &step))
             continue;
         int64_t advance = pointer_step(phi, step);
-        if (!advance || (bytes && advance != bytes))
+        /* The shared index counts bytes; only a byte-sized element makes the
+         * element step and the byte step one (the GEP's own element type is
+         * the pointer's, so aux_type must be that byte-sized pointee). */
+        anvil_type_t *element = phi->result->type->data.pointee;
+        if (!advance || (bytes && advance != bytes) || !element || element->size != 1)
             continue;
         /* The step feeds the PHI alone; in the loop the pointer only
          * addresses (a constant displacement too, where it folds). */
@@ -1194,7 +1198,7 @@ static anvil_pass_result_t share_lockstep_index(anvil_func_t *func, const anvil_
         return ANVIL_PASS_RUN_UNCHANGED;
 
     anvil_ctx_t *ctx = func->owner_ctx;
-    anvil_type_t *index_type = arch->ptr_size == 8 ? anvil_type_i64(ctx) : anvil_type_i32(ctx), *byte = anvil_type_i8(ctx);
+    anvil_type_t *index_type = arch->ptr_size == 8 ? anvil_type_i64(ctx) : anvil_type_i32(ctx);
     anvil_value_t *zero = anvil_opt_make_const_int(ctx, index_type, 0), *amount = anvil_opt_make_const_int(ctx, index_type, bytes);
     anvil_instr_t *index = zero && amount ? anvil_instr_create(ctx, ANVIL_OP_PHI, index_type, "lockstep") : NULL;
     anvil_instr_t *next = index ? anvil_opt_make_binary(ctx, ANVIL_OP_ADD, index_type, index->result, amount, "lockstep.next") : NULL;
@@ -1211,7 +1215,7 @@ static anvil_pass_result_t share_lockstep_index(anvil_func_t *func, const anvil_
         anvil_instr_t *address = anvil_instr_create(ctx, ANVIL_OP_GEP, phis[k]->result->type, "lockstep.address");
         if (!address || !anvil_instr_add_operand(address, starts[k]) || !anvil_instr_add_operand(address, index->result))
             return ANVIL_PASS_RUN_ERROR;
-        address->aux_type = byte;
+        address->aux_type = phis[k]->result->type->data.pointee;
         anvil_opt_insert_before(after_phis, address);
         anvil_opt_erase_instr(steps[k]);
         anvil_opt_replace_uses_in_func(func, phis[k]->result, address->result);

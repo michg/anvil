@@ -969,6 +969,67 @@ static void test_lockstep_pointers(void)
     }
 }
 
+/* The same lockstep copy over unsigned bytes (BYTE pointers, as C's
+ * (unsigned char *) copy loops build): the shared byte index must carry the
+ * pointer's own element type u8, not a signed i8, or the GEP's source type
+ * disagrees with its base and verification rejects the IR. */
+static void test_lockstep_pointers_unsigned(void)
+{
+    static const struct {
+        anvil_arch_t arch;
+        const char *access; /* the loop's store */
+        const char *add;
+        size_t adds;
+    } targets[] = {
+        {ANVIL_ARCH_X86_64, ",1)\n", "\tadd", 1},
+        {ANVIL_ARCH_X86, ",1)\n", "\tadd", 1},
+        {ANVIL_ARCH_PPC64LE, "\tstbu ", "\taddi ", 0},
+        {ANVIL_ARCH_ARM64, "\tstrb ", "\tadd ", 0},
+    };
+    for (size_t t = 0; t < sizeof(targets) / sizeof(targets[0]); t++) {
+        anvil_ctx_t *ctx = anvil_ctx_create_for_target(targets[t].arch);
+        anvil_ctx_set_opt_level(ctx, ANVIL_OPT_STANDARD);
+        anvil_type_t *u8 = anvil_type_u8(ctx), *p8 = anvil_type_ptr(ctx, u8);
+        anvil_module_t *module = anvil_module_create(ctx, "lockstep_unsigned");
+        anvil_type_t *params[] = {p8, p8};
+        anvil_func_t *func = anvil_func_create(module, "copy", anvil_type_func(ctx, anvil_type_void(ctx), params, 2, false), ANVIL_LINK_EXTERNAL);
+        anvil_block_t *body = anvil_block_create(func, "body"), *exit = anvil_block_create(func, "exit");
+        anvil_set_insert_point(ctx, func->entry);
+        anvil_build_br(ctx, body);
+        anvil_set_insert_point(ctx, body);
+        anvil_value_t *d = anvil_build_phi(ctx, p8, "d"), *s = anvil_build_phi(ctx, p8, "s");
+        anvil_value_t *c = anvil_build_load(ctx, u8, s, "c");
+        anvil_build_store(ctx, c, d);
+        anvil_value_t *one = anvil_const_i32(ctx, 1);
+        anvil_value_t *s_next = anvil_build_gep(ctx, u8, s, &one, 1, "s.next"), *d_next = anvil_build_gep(ctx, u8, d, &one, 1, "d.next");
+        anvil_build_br_cond(ctx, anvil_build_cmp_ne(ctx, c, anvil_const_u8(ctx, 0), "more"), body, exit);
+        anvil_phi_add_incoming(d, anvil_func_get_param(func, 0), func->entry);
+        anvil_phi_add_incoming(d, d_next, body);
+        anvil_phi_add_incoming(s, anvil_func_get_param(func, 1), func->entry);
+        anvil_phi_add_incoming(s, s_next, body);
+        anvil_set_insert_point(ctx, exit);
+        anvil_build_ret_void(ctx);
+        char *assembly = NULL;
+        size_t length = 0;
+        bool built = anvil_module_codegen(module, &assembly, &length) == ANVIL_OK && assembly;
+        const char *end = NULL, *loop = built ? loop_around(assembly, targets[t].access, &end) : NULL;
+        for (const char *later = loop ? strstr(end, targets[t].access) : NULL; later; later = strstr(end, targets[t].access))
+            loop = loop_around(later, targets[t].access, &end);
+        size_t adds = 0;
+        for (const char *line = loop; line && line < end; line = strchr(line + 1, '\n'))
+            adds += strncmp(line + 1, targets[t].add, strlen(targets[t].add)) == 0;
+        bool ok = built && loop && adds == targets[t].adds;
+        char message[128];
+        snprintf(message, sizeof(message), "arch %d: unsigned byte lockstep pointers verify and share the index", (int)targets[t].arch);
+        CHECK(ok, message);
+        if (!ok && assembly)
+            fprintf(stderr, "%s\n", assembly);
+        free(assembly);
+        anvil_module_destroy(module);
+        anvil_ctx_destroy(ctx);
+    }
+}
+
 /* for (int k = 1; k < n; k++) if (t[k]) { t[k - 1] += 3 * t[k]; t[k] = 0; }
  * with no-wrap int arithmetic: t[k - 1] shares t[k]'s index (the constant
  * leaves the GEP index for a base of its own), so the loop computes no
@@ -1241,6 +1302,7 @@ int main(void)
     test_stream_with_neighbour();
     test_branching_counter_loop();
     test_lockstep_pointers();
+    test_lockstep_pointers_unsigned();
     test_loop_table();
     test_loop_table_of_one_value();
     test_runtime_unroll();
