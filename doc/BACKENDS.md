@@ -427,7 +427,7 @@ should follow ARM64's MachineIR structure.
 | S/370-XA | `ANVIL_ARCH_S370_XA` | MachineIR | ANVIL MVS-oriented arena | HLASM | Lowering/text regressions; native linkage incomplete |
 | S/390 | `ANVIL_ARCH_S390` | MachineIR | ANVIL MVS-oriented arena | HLASM | Lowering/text regressions; native linkage incomplete |
 | z/Architecture | `ANVIL_ARCH_ZARCH` | MachineIR | ANVIL MVS-oriented arena | HLASM | Lowering/text regressions; native linkage incomplete |
-| RISC-V RV32I | `ANVIL_ARCH_RISCV32` | MachineIR | ilp32 (SysV, ELF) | GAS | Integer scalar lowering and printing (no multiply, divide through run-time helpers, no floating point or aggregates), variadic cursors (`va_start` save area + `va_arg`/`va_copy`); string literals are emitted per function (`.rodata.str1.1` beside the code); regression cross-assembled with clang, not executed (no RISC-V runner here); one `sp` decrement covers the record, outgoing arguments, frame slots, spill slots and saved registers, with `s0` placed inside it and used as the base for every frame access including under a dynamic alloca; no `i1` normalization yet |
+| RISC-V RV32I | `ANVIL_ARCH_RISCV32` | MachineIR | ilp32 (SysV, ELF) | GAS | Integer scalar lowering and printing (no multiply, divide through run-time helpers, no floating point or aggregates), variadic cursors (`va_start` save area + `va_arg`/`va_copy`); string literals are emitted per function (`.rodata.str1.1` beside the code); regression cross-assembled with clang, not executed (no RISC-V runner here); calls carry the caller-saved clobber mask and a result is copied out of its fixed return register so it can live across a later call; one `sp` decrement covers the record, outgoing arguments, frame slots, spill slots and saved registers, with `s0` placed inside it and used as the base for every frame access including under a dynamic alloca; no `i1` normalization yet |
 
 > **Output syntax:** All non-mainframe backends currently emit **GAS / AT&T
 > syntax only**. Intel/NASM/MASM output is not exposed until an emitter
@@ -644,7 +644,12 @@ materialize_spills (anvil_regalloc_allocate)  ->  verify-legal
   registers. The sets live in ABI data: `call_gpr_clobbers` /
   `call_fpr_clobbers` in the x86-64 ABI and i386 convention descriptors and
   the PowerPC ABI ops, the AAPCS64 register convention
-  (`arm64_aapcs64_registers`).
+  (`arm64_aapcs64_registers`), and the RISC-V target descriptor
+  (`rv32i_target_desc.call_gpr_clobbers`: ra, t0-t6, a0-a7). A call's result
+  is defined in a fixed return register that a later call clobbers, so the
+  RISC-V lowering copies it into an ordinary value register (`COPY` after the
+  call) rather than leaving it pinned to a0, where a value the IR keeps live
+  past a further call could not be allocated.
 - **Printer scratch** (`anvil_mir_set_instr_scratch`): registers the printer
   overwrites while printing an instruction, before it has read its operands
   (x86-64: CL for a variable shift or rotate count, RDX:RAX for division and

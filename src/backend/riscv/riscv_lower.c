@@ -153,6 +153,7 @@ static bool riscv_wide_call_helper(void *ctx, const char *name, const anvil_wide
     size_t call_index = anvil_mir_num_instrs(lower->base.mir);
     return anvil_mir_add_call(lower->base.mir, result.lo, call_uses, num_uses, name, ANVIL_CC_SYSV, false, 0) &&
            anvil_mir_add_instr(lower->base.mir, ANVIL_MIR_OP_CALL_RESULT, high, NULL, 0) &&
+           anvil_mir_set_instr_clobbers(lower->base.mir, call_index, ANVIL_MIR_REG_GPR, desc->call_gpr_clobbers) &&
            riscv_declare_printer_scratch(lower, call_index);
 }
 
@@ -370,18 +371,42 @@ static bool riscv_lower_call(riscv_mir_lower_t *lower, anvil_instr_t *instr)
 
     if (!anvil_mir_add_call(lower->base.mir, def, args.uses, args.num_uses, symbol, ANVIL_CC_SYSV, false, 0))
         return false;
+    size_t call_index = anvil_mir_num_instrs(lower->base.mir) - 1;
+    /* The call destroys ra, t0-t6 and a0-a7: a value live across it must not
+     * stay in one of those registers. */
+    if (!anvil_mir_set_instr_clobbers(lower->base.mir, call_index, ANVIL_MIR_REG_GPR, desc->call_gpr_clobbers))
+        return false;
     /* The register arguments are plain uses of the call: the printer moves
      * each value into its ABI register.  The values have no register yet, so
      * any of them may end up in another argument's register and the moves may
      * form a cycle: the call always declares the printer temporary. */
-    if (args.num_uses > 0 && !riscv_declare_printer_scratch(lower, anvil_mir_num_instrs(lower->base.mir) - 1))
+    if (args.num_uses > 0 && !riscv_declare_printer_scratch(lower, call_index))
         return false;
 
     if (!instr->result)
         return true;
-    if (riscv_type_is_i64(result_type))
-        return anvil_lower_pair_put(&lower->base.pairs, instr->result, ret_pair[1], ret_pair[0], !result_type->is_signed);
-    return anvil_lower_vreg_put(&lower->base.values, instr->result, def);
+    /* The call defines its result in the fixed return register(s).  Copy each
+     * into a normal value register: the fixed one is not preserved across
+     * another call, so a value the IR keeps live past this point (e.g. across
+     * a later call) must not stay pinned to it. */
+    if (riscv_type_is_i64(result_type)) {
+        anvil_mir_vreg_t lo = anvil_mir_add_vreg_typed(lower->base.mir, ANVIL_MIR_REG_GPR, 32, result_type->is_signed);
+        anvil_mir_vreg_t hi = anvil_mir_add_vreg_typed(lower->base.mir, ANVIL_MIR_REG_GPR, 32, result_type->is_signed);
+        anvil_mir_vreg_t lo_uses[] = { ret_pair[0] };
+        anvil_mir_vreg_t hi_uses[] = { ret_pair[1] };
+        if (lo == ANVIL_MIR_NO_VREG || hi == ANVIL_MIR_NO_VREG ||
+            !anvil_mir_add_instr(lower->base.mir, ANVIL_MIR_OP_COPY, lo, lo_uses, 1) ||
+            !anvil_mir_add_instr(lower->base.mir, ANVIL_MIR_OP_COPY, hi, hi_uses, 1))
+            return false;
+        return anvil_lower_pair_put(&lower->base.pairs, instr->result, hi, lo, !result_type->is_signed);
+    }
+    anvil_mir_vreg_t value = anvil_mir_add_vreg_typed(lower->base.mir, ANVIL_MIR_REG_GPR,
+                                                      riscv_bits_for_type(result_type),
+                                                      result_type && result_type->is_signed);
+    anvil_mir_vreg_t copy_uses[] = { def };
+    if (value == ANVIL_MIR_NO_VREG || !anvil_mir_add_instr(lower->base.mir, ANVIL_MIR_OP_COPY, value, copy_uses, 1))
+        return false;
+    return anvil_lower_vreg_put(&lower->base.values, instr->result, value);
 }
 
 static bool riscv_add_return(riscv_mir_lower_t *lower, anvil_value_t *value)
@@ -454,6 +479,7 @@ static bool riscv_lower_helper_binary(riscv_mir_lower_t *lower, anvil_instr_t *i
     size_t call_index = anvil_mir_num_instrs(lower->base.mir);
     if (ret == ANVIL_MIR_NO_VREG || !anvil_mir_set_fixed_reg(lower->base.mir, ret, lower->desc->gpr_return_reg) ||
         !anvil_mir_add_call(lower->base.mir, ret, fixed, 2, helper, ANVIL_CC_SYSV, false, 0) ||
+        !anvil_mir_set_instr_clobbers(lower->base.mir, call_index, ANVIL_MIR_REG_GPR, lower->desc->call_gpr_clobbers) ||
         !riscv_declare_printer_scratch(lower, call_index))
         return false;
     anvil_mir_vreg_t copy_uses[] = { ret };
@@ -575,6 +601,14 @@ anvil_mir_func_t *anvil_riscv_lower_func(const riscv_target_desc_t *desc, anvil_
     return anvil_ir_lower_function(&lower->base);
 }
 
+/* The function's allocated MachineIR to the context's dump stream (set by
+ * anvil_ctx_set_mir_dump), like the shared pipeline's final step. */
+static bool riscv_dump_allocated(const anvil_mir_func_t *mir)
+{
+    anvil_mir_dump_func(anvil_mir_func_dump(mir), mir);
+    return true;
+}
+
 bool anvil_riscv_regalloc_mir(const riscv_target_desc_t *desc, anvil_mir_func_t *mir)
 {
     if (!desc || !mir || desc->num_alloc_gprs > RISCV_NUM_GPRS || desc->num_scratch_gprs > RISCV_NUM_GPRS)
@@ -603,5 +637,6 @@ bool anvil_riscv_regalloc_mir(const riscv_target_desc_t *desc, anvil_mir_func_t 
         return false;
     return anvil_mir_optimize_before_allocation(mir, NULL, NULL, NULL) &&
            anvil_mir_order_blocks(mir) && anvil_mir_coalesce_copies(mir) && anvil_mir_split_early_return(mir) &&
-           anvil_regalloc_allocate(mir, configs, 1, scratch_configs, 1);
+           anvil_regalloc_allocate(mir, configs, 1, scratch_configs, 1) &&
+           riscv_dump_allocated(mir);
 }

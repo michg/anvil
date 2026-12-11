@@ -55,6 +55,7 @@ typedef struct {
     int gpr_return_reg;
     int gpr_second_return_reg;      /* the second word of a 64-bit result */
     int indirect_call_reg;          /* indirect call target (t0) */
+    uint64_t call_gpr_clobbers;     /* registers a call destroys (ra, t0-t6, a0-a7) */
     int num_gpr_args;
     int fp_reg;                     /* s0 */
     unsigned sret_reg;              /* the incoming structure-return pointer */

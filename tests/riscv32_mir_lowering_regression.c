@@ -637,11 +637,43 @@ static void test_string_literal(void)
     rv_free(&env);
 }
 
+/* A call's result comes back in the fixed return register (a0), which a later
+ * call also clobbers: keeping the first result live across a second call must
+ * not leave it pinned to a0.  Before the fix the allocator could not place a
+ * value live across the clobber of its fixed register and gave up (register
+ * allocation failed). */
+static void test_call_result_across_call(void)
+{
+    rv_env_t env = rv_new("call_across");
+    if (!env.mod) return;
+    anvil_ctx_t *ctx = env.ctx;
+    anvil_type_t *integer = anvil_type_u32(ctx);
+    anvil_func_t *callee = anvil_func_declare(env.mod, "rdcyc", anvil_type_func(ctx, integer, NULL, 0, false));
+    CHECK(callee != NULL, "rdcyc declared");
+    anvil_func_t *func = anvil_func_create(env.mod, "two_calls", anvil_type_func(ctx, integer, NULL, 0, false), ANVIL_LINK_EXTERNAL);
+    if (func && callee) {
+        anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+        anvil_value_t *first = NULL, *second = NULL;
+        CHECK(anvil_build_call_checked(ctx, anvil_func_get_value(callee), NULL, 0, "first", &first), "first call built");
+        CHECK(anvil_build_call_checked(ctx, anvil_func_get_value(callee), NULL, 0, "second", &second), "second call built");
+        anvil_value_t *sum = anvil_build_add(ctx, first, second, "sum");
+        anvil_build_ret(ctx, sum);
+        char *text = rv_emit(&env, "call result across a call");
+        if (text) {
+            check_contains(text, "call rdcyc", "both calls emitted");
+            check_contains(text, "ret", "two calls return");
+            free(text);
+        }
+    }
+    rv_free(&env);
+}
+
 int main(void)
 {
     test_add_arguments();
     test_narrow_parameters();
     test_stack_arguments_and_call();
+    test_call_result_across_call();
     test_i64_helpers();
     test_i32_multiply();
     test_rv32m_arithmetic();

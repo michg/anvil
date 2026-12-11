@@ -26,7 +26,14 @@ static const uint8_t rv32i_scratch_gprs[] = {
     6, 7                        /* t1-t2 */
 };
 
-/* ILP32 registers a call may clobber: ra, t0-t6, a0-a7. */
+/* ILP32 registers a call may clobber: ra, t0-t6, a0-a7.  a0-a7 (x10-x17) are
+ * a contiguous range; the temporaries and ra are named individually. */
+static const uint64_t rv32i_call_gpr_clobbers =
+    (UINT64_C(1) << RISCV_GPR_RA) | (UINT64_C(1) << RISCV_GPR_T0) | (UINT64_C(1) << RISCV_GPR_T1) |
+    (UINT64_C(1) << RISCV_GPR_T2) | (UINT64_C(1) << RISCV_GPR_T3) | (UINT64_C(1) << RISCV_GPR_T4) |
+    (UINT64_C(1) << RISCV_GPR_T5) | (UINT64_C(1) << RISCV_GPR_T6) |
+    (((UINT64_C(1) << (RISCV_GPR_A7 + 1)) - 1) & ~((UINT64_C(1) << RISCV_GPR_A0) - 1));
+
 const riscv_target_desc_t rv32i_target_desc = {
     .arch = ANVIL_ARCH_RISCV32,
     .name = "RISC-V RV32I",
@@ -38,6 +45,7 @@ const riscv_target_desc_t rv32i_target_desc = {
     .gpr_second_return_reg = RISCV_GPR_A1,
     .indirect_call_reg = RISCV_GPR_T0,
     .num_gpr_args = 6,          /* a0-a5; the rest go on the stack */
+    .call_gpr_clobbers = rv32i_call_gpr_clobbers,
     .fp_reg = RISCV_GPR_S0,
     .sret_reg = RISCV_GPR_A0,   /* a structure result pointer is the first word */
 };
