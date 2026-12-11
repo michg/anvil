@@ -719,6 +719,10 @@ bool anvil_value_is_const_int(anvil_value_t *val);
 /* True for a module global variable (an object with static storage). */
 bool anvil_value_is_global(const anvil_value_t *val);
 bool anvil_value_is_const_float(anvil_value_t *val);
+/* True for a pointer whose address is only a number (anvil_const_int_to_ptr,
+ * or pointer arithmetic on one): it names no symbol and has no module. */
+bool anvil_value_is_const_int_to_ptr(anvil_value_t *val);
+int64_t anvil_const_int_to_ptr_address(anvil_value_t *val);
 int64_t anvil_const_int_signed_value(anvil_value_t *val);
 uint64_t anvil_const_int_unsigned_value(anvil_value_t *val);
 double anvil_const_float_value(anvil_value_t *val);
@@ -852,6 +856,13 @@ anvil_value_t *anvil_const_gep(anvil_value_t *base,
 /* The same relocatable address viewed through another pointer type, e.g.
  * (void *)&object or (char *)function in a static initializer. */
 anvil_value_t *anvil_const_ptr_cast(anvil_value_t *base, anvil_type_t *ptr_type);
+/* A pointer whose address is only a number, e.g. C's
+ * `struct dev *uart = (struct dev *)0xe0000000;`.  It names no symbol, so it
+ * carries no relocation and belongs to no module.  Data emission writes the
+ * address at the target pointer width (high bits beyond it are dropped, as a
+ * C conversion to the pointer type does); lowering materializes it as an
+ * immediate. */
+anvil_value_t *anvil_const_int_to_ptr(anvil_ctx_t *ctx, int64_t address, anvil_type_t *ptr_type);
 
 /* Set global variable initializer */
 bool anvil_global_set_initializer(anvil_value_t *global, anvil_value_t *init);

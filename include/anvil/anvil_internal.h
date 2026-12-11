@@ -63,6 +63,7 @@ typedef enum {
     ANVIL_VAL_CONST_STRUCT,
     ANVIL_VAL_CONST_SYMBOL_ADDR,
     ANVIL_VAL_CONST_GEP,
+    ANVIL_VAL_CONST_INT_TO_PTR,
     ANVIL_VAL_GLOBAL,
     ANVIL_VAL_FUNC,
     ANVIL_VAL_PARAM,
@@ -164,6 +165,8 @@ struct anvil_value {
             anvil_value_t **indices;
             size_t num_indices;
             int64_t addend;
+            /* The address integer of an INT_TO_PTR constant. */
+            int64_t integer;
         } reloc;
     } data;
 };

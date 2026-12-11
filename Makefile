@@ -243,6 +243,7 @@ TESTS = \
 	$(BUILD_DIR)/tests/struct_gep_global_regression \
 	$(BUILD_DIR)/tests/block_name_regression \
 	$(BUILD_DIR)/tests/call_reloc_core_regression \
+	$(BUILD_DIR)/tests/int_to_ptr_constant_regression \
 	$(BUILD_DIR)/tests/smalltalk_lexer_regression \
 	$(BUILD_DIR)/tests/smalltalk_ast_regression \
 	$(BUILD_DIR)/tests/smalltalk_parser_regression \

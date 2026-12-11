@@ -1350,6 +1350,10 @@ anvil_value_t *anvil_const_gep(anvil_value_t *base,
                                 anvil_type_t *source_type,
                                 anvil_value_t **indices,
                                 size_t num_indices);
+bool anvil_value_is_const_int_to_ptr(anvil_value_t *val);
+int64_t anvil_const_int_to_ptr_address(anvil_value_t *val);
+anvil_value_t *anvil_const_int_to_ptr(anvil_ctx_t *ctx, int64_t address,
+                                      anvil_type_t *ptr_type);
 ```
 
 A string constant is a pointer to its NUL-terminated bytes: `i8` from
@@ -1374,6 +1378,18 @@ structs containing them inherit that ownership and reject mixed modules.
 `anvil_const_gep` validates every integer index through the target DataLayout,
 retains symbol provenance, and checks its signed byte addend against the target
 address width. This is the supported representation for static VTables.
+
+`anvil_const_int_to_ptr` is the pointer whose value is only a number, a
+language's integer-to-pointer constant (`(struct dev *)0xe0000000` in a
+static initializer, a memory-mapped register bank). It has no symbol, so it
+belongs to no module, carries no relocation and is valid in every module of
+its context; the backends emit the address as data at the target pointer
+width (high bits beyond it are dropped, as a C conversion to the pointer type
+does), and the lowerers materialize it as an immediate. A pointer cast of a
+number is the same number, so `anvil_const_ptr_cast` on it returns it
+unchanged, and pointer arithmetic on one is expressed by computing the new
+address. `anvil_value_is_const_int_to_ptr`
+and `anvil_const_int_to_ptr_address` read it back.
 
 ## Global Variables API
 

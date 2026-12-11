@@ -715,6 +715,17 @@ ANVIL can only use what the IR states. MCC passes the C facts it knows:
   is copied unit by unit from and to its address (`codegen_copy_object`); a
   global's address is a zero GEP of it (`codegen_object_address`), as for
   `&global`.
+- **Integer address constants.** A pointer whose initializer is an integer
+  constant expression is the number itself (`codegen_init.c`,
+  `address_value`'s cast case): `UART *uart1 = (UART *)(0x20000000)` and
+  pointer-only cast chains such as `(void *)(int *)(0x50)` build
+  `anvil_const_int_to_ptr`, and a static number stepped by pointer
+  arithmetic (`(long *)(0x1000) + 4`) moves its address by whole elements.
+  Such a value names no symbol, so it has no relocation: the back ends emit
+  it as data at the pointer width and materialize it as an immediate at
+  runtime. `integer_value` reads the cast's own value
+  (`(unsigned long)&dev` included), so `codegen_expr` never lowers a
+  number-to-pointer cast as an expression.
 - **Library routine effects.** Unless `-fno-builtin`/`-ffreestanding`, an
   external declaration of a standard routine with its standard shape (the
   name is reserved, C11 7.1.3) gets the effects C fixes for it
@@ -735,7 +746,8 @@ ANVIL can only use what the IR states. MCC passes the C facts it knows:
   function. The NaN fallback of `sqrt` is cold too.
 
 `tests/exec/library_facts_c11.c`, `tests/exec/qualified_views_c23.c` and
-`tests/exec/const_records_c11.c` run these against clang.
+`tests/exec/const_records_c11.c` run these against clang, and
+`tests/exec/int_to_pointer_init_c99.c` the integer address constants.
 
 ### Debug-Friendly Optimization (-Og)
 

@@ -1333,9 +1333,15 @@ anvil_value_t *codegen_expr(mcc_codegen_t *cg, mcc_ast_node_t *expr)
         }
         
         case AST_CAST_EXPR: {
+            mcc_type_t *to = expr->data.cast_expr.target_type;
+            int64_t value;
+            /* The cast's own value: a number-to-pointer operand (as in
+             * (uintptr_t)&dev) has no runtime form to lower. */
+            if (mcc_type_is_integer(mcc_type_through_typedefs(to)) &&
+                codegen_integer_value(expr, &value))
+                return codegen_const_int_for_type(cg, codegen_type(cg, to), value);
             anvil_value_t *val = codegen_expr(cg, expr->data.cast_expr.expr);
             mcc_type_t *from = expr->data.cast_expr.expr->type;
-            mcc_type_t *to = expr->data.cast_expr.target_type;
             return codegen_convert_value(cg, val, from, to, "cast");
         }
         

@@ -50,7 +50,7 @@ static bool value_is_constant(const anvil_value_t *value)
 {
     if (!value) return false;
     return value->kind >= ANVIL_VAL_CONST_INT &&
-           value->kind <= ANVIL_VAL_CONST_GEP;
+           value->kind <= ANVIL_VAL_CONST_INT_TO_PTR;
 }
 
 static anvil_value_t *constant_register(anvil_ctx_t *ctx, anvil_value_t *value)
@@ -675,6 +675,13 @@ static anvil_const_dag_status_t check_constant_dag_impl(
                 continue;
             }
 
+            if (cur->kind == ANVIL_VAL_CONST_INT_TO_PTR) {
+                if (cur->owner_module) valid = false;
+                mark->state = 2;
+                frames_count--;
+                continue;
+            }
+
             if (cur->kind == ANVIL_VAL_CONST_GEP) {
                 if (!constant_gep_is_well_typed(cur)) {
                     valid = false;
@@ -1165,10 +1172,37 @@ anvil_value_t *anvil_const_gep(anvil_value_t *base,
     return constant_register(ctx, value);
 }
 
+anvil_value_t *anvil_const_int_to_ptr(anvil_ctx_t *ctx, int64_t address, anvil_type_t *ptr_type)
+{
+    if (!ctx || !ptr_type || ptr_type->owner_ctx != ctx ||
+        ptr_type->kind != ANVIL_TYPE_PTR) {
+        if (ctx)
+            anvil_set_error(ctx, ANVIL_ERR_INVALID_TYPE,
+                            "An integer address constant needs a pointer type");
+        return NULL;
+    }
+    anvil_value_t *value = anvil_value_create(
+        ctx, ANVIL_VAL_CONST_INT_TO_PTR, ptr_type, NULL);
+    if (!value) return NULL;
+    value->data.reloc.integer = address;
+    anvil_const_dag_status_t dag = anvil_value_check_constant_dag(value, ctx);
+    if (dag != ANVIL_CONST_DAG_VALID) {
+        if (dag == ANVIL_CONST_DAG_INVALID)
+            anvil_set_error(ctx, ANVIL_ERR_INVALID_ARG,
+                            "Malformed integer address constant");
+        value_discard_new(ctx, value);
+        return NULL;
+    }
+    return constant_register(ctx, value);
+}
+
 anvil_value_t *anvil_const_ptr_cast(anvil_value_t *base, anvil_type_t *ptr_type)
 {
     if (!base) return NULL;
     anvil_ctx_t *ctx = base->owner_ctx;
+    /* A number is not a relocatable base, so a pointer cast returns it
+     * unchanged: the emitted value does not depend on the pointee type. */
+    if (base->kind == ANVIL_VAL_CONST_INT_TO_PTR) return base;
     if (!ctx || !base->owner_module ||
         (base->kind != ANVIL_VAL_CONST_SYMBOL_ADDR &&
          base->kind != ANVIL_VAL_CONST_GEP) ||
@@ -1256,6 +1290,16 @@ bool anvil_value_is_bool(anvil_value_t *val)
 bool anvil_value_is_const_int(anvil_value_t *val)
 {
     return val && val->kind == ANVIL_VAL_CONST_INT;
+}
+
+bool anvil_value_is_const_int_to_ptr(anvil_value_t *val)
+{
+    return val && val->kind == ANVIL_VAL_CONST_INT_TO_PTR;
+}
+
+int64_t anvil_const_int_to_ptr_address(anvil_value_t *val)
+{
+    return anvil_value_is_const_int_to_ptr(val) ? val->data.reloc.integer : 0;
 }
 
 bool anvil_value_is_const_float(anvil_value_t *val)

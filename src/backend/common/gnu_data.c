@@ -201,6 +201,10 @@ bool anvil_gnu_emit_constant(anvil_strbuf_t *out, const anvil_type_t *type, cons
     case ANVIL_VAL_CONST_SYMBOL_ADDR:
     case ANVIL_VAL_CONST_GEP:
         return type->size == pointer_size && anvil_gnu_emit_reloc(out, value, pointer_size, symbol_prefix, format_symbol, format_user);
+    case ANVIL_VAL_CONST_INT_TO_PTR:
+        /* An address known only as a number: no symbol, no relocation. */
+        return type->kind == ANVIL_TYPE_PTR && type->size == pointer_size &&
+               anvil_gnu_emit_integer(out, pointer_size, (uint64_t)value->data.reloc.integer);
     case ANVIL_VAL_CONST_STRING: {
         if (type->kind != ANVIL_TYPE_PTR || type->size != pointer_size)
             return false;

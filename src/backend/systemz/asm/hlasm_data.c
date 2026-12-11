@@ -175,6 +175,17 @@ static bool systemz_emit_global_initializer(anvil_strbuf_t *out, anvil_type_t *t
             return false;
         systemz_emit_data_zero(out, pointer_size);
         return !out->failed;
+    case ANVIL_VAL_CONST_INT_TO_PTR: {
+        /* An address known only as a number: no symbol, no relocation. */
+        if (type->kind != ANVIL_TYPE_PTR || type->size != pointer_size)
+            return false;
+        uint64_t bits = (uint64_t)init->data.reloc.integer;
+        if (pointer_size < 8)
+            bits &= (UINT64_C(1) << (pointer_size * 8)) - 1;
+        anvil_strbuf_appendf(out, "DC    XL%zu'%0*llX'\n", pointer_size,
+                             (int)(pointer_size * 2), (unsigned long long)bits);
+        return !out->failed;
+    }
     case ANVIL_VAL_CONST_STRING: {
         if (type->kind != ANVIL_TYPE_PTR || type->size != pointer_size)
             return false;

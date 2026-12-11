@@ -9,7 +9,9 @@
  * instruction has no field for through a printer temporary with `li`.
  */
 
+#include "../common/gnu_data.h"
 #include "../common/mir_isel.h"
+#include "../common/obj_format.h"
 #include "../common/parallel_move.h"
 #include "riscv_internal.h"
 #include "riscv_target.h"
@@ -1144,6 +1146,9 @@ bool anvil_riscv_emit_mir(const riscv_target_desc_t *desc, const anvil_mir_func_
         if (!emit.failed && !emit.code.failed)
             anvil_strbuf_appendf(&emit.code, "\t.size %s, .-%s\n", anvil_mir_func_name(mir), anvil_mir_func_name(mir));
     }
+
+    if (!emit.failed && !emit.code.failed && !anvil_gnu_emit_mir_strings(&emit.code, mir, &anvil_obj_format_elf))
+        emit.failed = true;
 
     free(emit.frame_slot_offsets);
     free(emit.spill_slot_offsets);

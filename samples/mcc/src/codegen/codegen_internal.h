@@ -245,4 +245,10 @@ bool codegen_init_object(mcc_codegen_t *cg, mcc_type_t *type,
 anvil_value_t *codegen_const_initializer(mcc_codegen_t *cg, mcc_type_t *type,
                                          mcc_ast_node_t *init);
 
+/* The value of an integer constant expression: a literal, a sizeof, or
+ * arithmetic and casts of those, as `out`.  A cast to an integer keeps only
+ * its low bits, so it is a constant whatever its operand
+ * (`(unsigned long)(int *)0x1000`).  True when `e` is one. */
+bool codegen_integer_value(mcc_ast_node_t *e, int64_t *out);
+
 #endif /* MCC_CODEGEN_INTERNAL_H */

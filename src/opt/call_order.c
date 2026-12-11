@@ -136,6 +136,7 @@ bool anvil_opt_initializer_names(const anvil_value_t *value, const anvil_value_t
             return false;
         case ANVIL_VAL_CONST_SYMBOL_ADDR:
         case ANVIL_VAL_CONST_GEP:
+        case ANVIL_VAL_CONST_INT_TO_PTR:
             if (anvil_opt_initializer_names(value->data.reloc.base, target))
                 return true;
             value = value->data.reloc.symbol;

@@ -469,7 +469,9 @@ static int64_t float_bits(double value, size_t bytes)
 static anvil_mir_vreg_t constant(anvil_ir_lower_t *lower, anvil_value_t *value)
 {
     anvil_mir_vreg_t vreg = lower->vreg_for_type(lower, value->type);
-    int64_t bits = value->kind == ANVIL_VAL_CONST_INT ? value->data.i : value->kind == ANVIL_VAL_CONST_FLOAT ? float_bits(value->data.f, value->type->size) : 0;
+    int64_t bits = value->kind == ANVIL_VAL_CONST_INT ? value->data.i
+                 : value->kind == ANVIL_VAL_CONST_FLOAT ? float_bits(value->data.f, value->type->size)
+                 : value->kind == ANVIL_VAL_CONST_INT_TO_PTR ? value->data.reloc.integer : 0;
     return vreg != ANVIL_MIR_NO_VREG && anvil_mir_add_instr_imm(lower->mir, ANVIL_MIR_OP_MOV, vreg, bits) ? vreg : ANVIL_MIR_NO_VREG;
 }
 
@@ -490,6 +492,7 @@ anvil_mir_vreg_t anvil_ir_lower_value(anvil_ir_lower_t *lower, anvil_value_t *va
     case ANVIL_VAL_CONST_INT:
     case ANVIL_VAL_CONST_FLOAT:
     case ANVIL_VAL_CONST_NULL:
+    case ANVIL_VAL_CONST_INT_TO_PTR:
         return constant(lower, value);
     case ANVIL_VAL_CONST_STRING: {
         const char *label = NULL;

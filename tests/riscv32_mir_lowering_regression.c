@@ -606,6 +606,37 @@ static void test_narrow_parameters(void)
     rv_free(&env);
 }
 
+/* A string literal passed to a call is lowered to a .Lstr_<func>_<n> label;
+ * the printer must define that label, or the assembly references an
+ * undefined symbol. It emits the literal in place, next to the function. */
+static void test_string_literal(void)
+{
+    rv_env_t env = rv_new("strings");
+    if (!env.mod) return;
+    anvil_type_t *integer = anvil_type_i32(env.ctx);
+    anvil_type_t *char_ptr = anvil_type_ptr(env.ctx, anvil_type_i8(env.ctx));
+    anvil_type_t *params[] = { char_ptr };
+    anvil_func_t *callee = anvil_func_declare(env.mod, "puts", anvil_type_func(env.ctx, integer, params, 1, false));
+    CHECK(callee != NULL, "puts declared");
+    anvil_func_t *func = anvil_func_create(env.mod, "greet", anvil_type_func(env.ctx, integer, NULL, 0, false), ANVIL_LINK_EXTERNAL);
+    if (func && callee) {
+        anvil_set_insert_point(env.ctx, anvil_func_get_entry(func));
+        anvil_value_t *text_value = anvil_const_string(env.ctx, "hello, world\n");
+        anvil_value_t *args[1] = { text_value };
+        anvil_value_t *call = NULL;
+        CHECK(anvil_build_call_checked(env.ctx, anvil_func_get_value(callee), args, 1, "call", &call), "string call built");
+        anvil_build_ret(env.ctx, call);
+        char *text = rv_emit(&env, "string literal");
+        if (text) {
+            check_contains(text, ", .Lstr_greet_0", "string literal referenced");
+            check_contains(text, ".Lstr_greet_0:", "string literal defined");
+            check_contains(text, ".asciz \"hello, world\\n\"", "string literal value emitted");
+            free(text);
+        }
+    }
+    rv_free(&env);
+}
+
 int main(void)
 {
     test_add_arguments();
@@ -623,6 +654,7 @@ int main(void)
     test_register_pressure();
     test_frame_layout();
     test_dynamic_alloca_frame();
+    test_string_literal();
 
     if (failures) {
         fprintf(stderr, "RISC-V RV32 backend: %d failure(s)\n", failures);

@@ -163,7 +163,13 @@ const_f64 3.14159      // Float constant
 const_null ptr<i32>    // Null pointer
 const_string "hello"   // String constant
 const_array [i16 x 3] { 1, 2, 3 }  // Array constant
+inttoptr 536870912     // A pointer whose address is only a number
 ```
+
+An `ANVIL_VAL_CONST_INT_TO_PTR` names no symbol: it has no module, no
+relocation and no addend, and is valid in every module of its context.
+Data emission writes the address at the pointer width; code generation
+materializes it as an immediate.
 
 ### Parameters
 
@@ -1419,6 +1425,9 @@ ANVIL IR values can be one of several kinds:
 | `ANVIL_VAL_CONST_NULL` | Null pointer | `null` |
 | `ANVIL_VAL_CONST_STRING` | String constant | `"hello"` |
 | `ANVIL_VAL_CONST_ARRAY` | Array constant | `[1, 2, 3]` |
+| `ANVIL_VAL_CONST_SYMBOL_ADDR` | Relocatable symbol address | `addr(@table)` |
+| `ANVIL_VAL_CONST_GEP` | Typed constant GEP (relocatable) | `reloc(@table+8)` |
+| `ANVIL_VAL_CONST_INT_TO_PTR` | Pointer whose value is only a number | `inttoptr 536870912` |
 | `ANVIL_VAL_GLOBAL` | Global variable | `@counter` |
 | `ANVIL_VAL_FUNC` | Function reference | `@factorial` |
 | `ANVIL_VAL_PARAM` | Function parameter | `%arg0` |

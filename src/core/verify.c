@@ -145,6 +145,7 @@ static bool verify_value_ref(const anvil_module_t *mod,
         case ANVIL_VAL_CONST_STRUCT:
         case ANVIL_VAL_CONST_SYMBOL_ADDR:
         case ANVIL_VAL_CONST_GEP:
+        case ANVIL_VAL_CONST_INT_TO_PTR:
             {
                 anvil_const_dag_status_t dag =
                     anvil_value_check_constant_dag_for_module(value, mod->ctx,

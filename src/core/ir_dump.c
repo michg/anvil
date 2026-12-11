@@ -276,6 +276,10 @@ void anvil_dump_value(FILE *out, anvil_value_t *val)
                         ? val->data.reloc.symbol->name : "?",
                     (long long)val->data.reloc.addend);
             break;
+
+        case ANVIL_VAL_CONST_INT_TO_PTR:
+            fprintf(out, "inttoptr %lld", (long long)val->data.reloc.integer);
+            break;
             
         case ANVIL_VAL_GLOBAL:
             fprintf(out, "@%s", val->name ? val->name : "?");

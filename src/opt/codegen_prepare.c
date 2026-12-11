@@ -389,6 +389,9 @@ static bool remove_dead_functions(anvil_module_t *mod)
                     const anvil_value_t *operand = instr->operands[o];
                     if (operand->kind == ANVIL_VAL_CONST_SYMBOL_ADDR || operand->kind == ANVIL_VAL_CONST_GEP)
                         operand = operand->data.reloc.symbol;
+                    /* A numeric address names no function. */
+                    else if (operand->kind == ANVIL_VAL_CONST_INT_TO_PTR)
+                        operand = NULL;
                     if (!operand || operand->kind != ANVIL_VAL_FUNC)
                         continue;
                     for (size_t f = 0; f < count; f++)

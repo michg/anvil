@@ -281,7 +281,9 @@ static anvil_value_t *zero_constant(mcc_codegen_t *cg, mcc_type_t *type)
  * all relative to an object or function with static storage.
  * ------------------------------------------------------------ */
 
-static bool integer_constant(mcc_ast_node_t *e, int64_t *out)
+static anvil_value_t *address_value(mcc_codegen_t *cg, mcc_ast_node_t *e);
+
+bool codegen_integer_value(mcc_ast_node_t *e, int64_t *out)
 {
     int64_t a, b;
     if (!e) return false;
@@ -289,7 +291,7 @@ static bool integer_constant(mcc_ast_node_t *e, int64_t *out)
         case AST_INT_LIT: *out = (int64_t)e->data.int_lit.value; return true;
         case AST_CHAR_LIT: *out = (int64_t)e->data.char_lit.value; return true;
         case AST_UNARY_EXPR:
-            if (!integer_constant(e->data.unary_expr.operand, &a)) return false;
+            if (!codegen_integer_value(e->data.unary_expr.operand, &a)) return false;
             switch (e->data.unary_expr.op) {
                 case UNOP_POS: *out = a; return true;
                 case UNOP_NEG: *out = (int64_t)(0 - (uint64_t)a); return true;
@@ -297,8 +299,8 @@ static bool integer_constant(mcc_ast_node_t *e, int64_t *out)
                 default: return false;
             }
         case AST_BINARY_EXPR:
-            if (!integer_constant(e->data.binary_expr.lhs, &a) ||
-                !integer_constant(e->data.binary_expr.rhs, &b)) return false;
+            if (!codegen_integer_value(e->data.binary_expr.lhs, &a) ||
+                !codegen_integer_value(e->data.binary_expr.rhs, &b)) return false;
             switch (e->data.binary_expr.op) {
                 case BINOP_ADD: *out = (int64_t)((uint64_t)a + (uint64_t)b); return true;
                 case BINOP_SUB: *out = (int64_t)((uint64_t)a - (uint64_t)b); return true;
@@ -308,8 +310,11 @@ static bool integer_constant(mcc_ast_node_t *e, int64_t *out)
                 default: return false;
             }
         case AST_CAST_EXPR:
+            /* An integer cast keeps only the low bits: any type (a pointer's
+             * address included) converts, and a cast to the integer type of
+             * a narrower source is the same arithmetic on the source's. */
             return mcc_type_is_integer(mcc_type_through_typedefs(e->data.cast_expr.target_type)) &&
-                   integer_constant(e->data.cast_expr.expr, out);
+                   codegen_integer_value(e->data.cast_expr.expr, out);
         case AST_SIZEOF_EXPR: {
             mcc_type_t *arg = e->data.sizeof_expr.type_arg;
             if (!arg && e->data.sizeof_expr.expr_arg)
@@ -323,7 +328,21 @@ static bool integer_constant(mcc_ast_node_t *e, int64_t *out)
     }
 }
 
-static anvil_value_t *address_value(mcc_codegen_t *cg, mcc_ast_node_t *e);
+static bool integer_constant(mcc_ast_node_t *e, int64_t *out)
+{
+    return e && codegen_integer_value(e, out);
+}
+
+/* An address known only as a number (an integer address constant, possibly
+ * stepped by pointer arithmetic).  A relocatable address is owned by the
+ * module whose symbol it names; a number has no module, and only a number
+ * constant is an address value without one. */
+static bool address_number(anvil_value_t *value, int64_t *number)
+{
+    if (!anvil_value_is_const_int_to_ptr(value)) return false;
+    *number = anvil_const_int_to_ptr_address(value);
+    return true;
+}
 
 /* Arithmetic constant expression of floating type (C11 6.6p8). */
 static bool floating_constant(mcc_ast_node_t *e, double *out)
@@ -535,12 +554,24 @@ static anvil_value_t *address_value(mcc_codegen_t *cg, mcc_ast_node_t *e)
             if (!integer_constant(offset, &steps)) return NULL;
             if (op == BINOP_SUB) steps = (int64_t)(0 - (uint64_t)steps);
             anvil_value_t *base = address_value(cg, pointer);
+            int64_t number;
             mcc_type_t *base_type = mcc_type_through_typedefs(pointer->type);
             mcc_type_t *pointee = base_type && base_type->kind == TYPE_POINTER
                 ? mcc_type_through_typedefs(base_type->data.pointer.pointee)
                 : base_type && base_type->kind == TYPE_ARRAY
                 ? mcc_type_through_typedefs(base_type->data.array.element) : NULL;
             if (!base || !pointee || mcc_type_has_vla(pointee)) return NULL;
+            /* (T *)0x1000 + n: the address is the number plus n T-sized
+             * bytes, computed here since a number has no symbol to GE'P. */
+            if (address_number(base, &number)) {
+                size_t scale = mcc_type_sizeof(pointee);
+                if (scale && (uint64_t)(steps < 0 ? 0 - (uint64_t)steps
+                                                 : (uint64_t)steps) >
+                                 (uint64_t)INT64_MAX / scale) return NULL;
+                int64_t bytes = steps * (int64_t)scale;
+                return anvil_const_int_to_ptr(cg->anvil_ctx, number + bytes,
+                                              anvil_value_get_type(base));
+            }
             anvil_value_t *index = anvil_const_i64(cg->anvil_ctx, steps);
             anvil_type_t *element = pointee->kind == TYPE_VOID
                 ? anvil_type_u8(cg->anvil_ctx) : codegen_type(cg, pointee);
@@ -552,9 +583,32 @@ static anvil_value_t *address_value(mcc_codegen_t *cg, mcc_ast_node_t *e)
             return string_object(cg, e);
         case AST_CAST_EXPR: {
             mcc_type_t *target = mcc_type_through_typedefs(e->data.cast_expr.target_type);
-            if (!target || target->kind != TYPE_POINTER) return NULL;
+            if (!target) return NULL;
+            anvil_type_t *target_anvil = codegen_type(cg, target);
+            if (!target_anvil) return NULL;
+            if (target->kind == TYPE_POINTER) {
+                /* (struct dev *)0xe0000000: an address known only as a
+                 * number (C11 6.6p9), such as a memory-mapped register bank,
+                 * possibly through further pointer-only casts. */
+                mcc_ast_node_t *source = e->data.cast_expr.expr;
+                mcc_type_t *source_type = mcc_type_through_typedefs(source->type);
+                if (source_type && source_type->kind == TYPE_POINTER) {
+                    anvil_value_t *number = address_value(cg, source);
+                    if (!number) return NULL;
+                    return anvil_const_ptr_cast(number, target_anvil);
+                }
+                int64_t address;
+                if (integer_constant(source, &address))
+                    return anvil_const_int_to_ptr(cg->anvil_ctx, address,
+                                                  target_anvil);
+            }
+            if (target->kind != TYPE_POINTER) return NULL;
             anvil_value_t *inner = address_value(cg, e->data.cast_expr.expr);
-            return inner ? anvil_const_ptr_cast(inner, codegen_type(cg, target)) : NULL;
+            if (!inner) return NULL;
+            /* Types are canonical, so identity decides: an already-cast
+             * value needs no pointer cast (and no type for it to reject). */
+            return anvil_value_get_type(inner) == target_anvil
+                ? inner : anvil_const_ptr_cast(inner, target_anvil);
         }
         default:
             return NULL;
@@ -568,8 +622,8 @@ static anvil_value_t *leaf_constant(mcc_codegen_t *cg, mcc_type_t *type,
                                     mcc_ast_node_t *init)
 {
     mcc_type_t *object = mcc_type_through_typedefs(type);
-    anvil_type_t *anvil_type = codegen_type(cg, object);
-    if (!object || !init || !anvil_type) return NULL;
+    anvil_type_t *lowered = codegen_type(cg, object);
+    if (!object || !init || !lowered) return NULL;
 
     if (is_char_array(object) && init->kind == AST_STRING_LIT) {
         const char *bytes = init->data.string_lit.value;
@@ -589,13 +643,13 @@ static anvil_value_t *leaf_constant(mcc_codegen_t *cg, mcc_type_t *type,
 
     if (mcc_type_is_integer(object)) {
         if (init->kind == AST_INT_LIT)
-            return codegen_const_int_for_type(cg, anvil_type,
+            return codegen_const_int_for_type(cg, lowered,
                                               (int64_t)init->data.int_lit.value);
         if (init->kind == AST_CHAR_LIT)
-            return codegen_const_int_for_type(cg, anvil_type,
+            return codegen_const_int_for_type(cg, lowered,
                                               (int64_t)init->data.char_lit.value);
         if (init->kind == AST_FLOAT_LIT)
-            return codegen_const_int_for_type(cg, anvil_type,
+            return codegen_const_int_for_type(cg, lowered,
                                               (int64_t)init->data.float_lit.value);
         if (init->kind == AST_SIZEOF_EXPR || init->kind == AST_ALIGNOF_EXPR) {
             bool size = init->kind == AST_SIZEOF_EXPR;
@@ -605,7 +659,7 @@ static anvil_value_t *leaf_constant(mcc_codegen_t *cg, mcc_type_t *type,
                                         : init->data.alignof_expr.expr_arg;
             if (!arg && expr) arg = expr->type;
             if (arg)
-                return codegen_const_int_for_type(cg, anvil_type, (int64_t)
+                return codegen_const_int_for_type(cg, lowered, (int64_t)
                     (size ? mcc_type_sizeof(arg) : mcc_type_alignof(arg)));
         }
         return NULL;
@@ -613,19 +667,22 @@ static anvil_value_t *leaf_constant(mcc_codegen_t *cg, mcc_type_t *type,
     if (mcc_type_is_floating(object)) {
         double value;
         if (!floating_constant(init, &value)) return NULL;
-        return anvil_type_size(anvil_type) == 4
+        return anvil_type_size(lowered) == 4
             ? anvil_const_f32(cg->anvil_ctx, (float)value)
             : anvil_const_f64(cg->anvil_ctx, value);
     }
     if (mcc_type_is_pointer(object)) {
         if (init->kind == AST_NULL_PTR ||
             (init->kind == AST_INT_LIT && init->data.int_lit.value == 0))
-            return anvil_const_null(cg->anvil_ctx, anvil_type);
+            return anvil_const_null(cg->anvil_ctx, lowered);
         if (init->kind == AST_STRING_LIT)
             return codegen_get_string_literal(cg, init->data.string_lit.value);
         anvil_value_t *address = address_value(cg, init);
-        if (address && anvil_value_get_type(address) != anvil_type)
-            address = anvil_const_ptr_cast(address, anvil_type);
+        /* An integer address is typed by its cast and names no symbol, so
+         * it stands as built; a relocatable address must match the object. */
+        if (address && init->kind != AST_CAST_EXPR &&
+            anvil_value_get_type(address) != lowered)
+            address = anvil_const_ptr_cast(address, lowered);
         return address;
     }
     return NULL;
