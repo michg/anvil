@@ -270,7 +270,12 @@ RISC-V addresses everything below its frame pointer with a negative offset and
 keeps the psABI record (the caller's `ra` at `s0 + 0`, its `s0` at `s0 + 4`)
 above the frame slots, which the prologue saves sp-relative before repointing
 `s0` so the record holds the caller's frame pointer; the epilogue reads `ra`
-before restoring `s0`, since `s0` is the record's base.
+before restoring `s0`, since `s0` is the record's base. A constant is folded into
+an arithmetic or logical instruction only as its second operand (the `imm` field
+of `addi`/`andi`/... ; the shift amount of `slli`/...); a constant first operand
+goes through a printer temporary, so it must be materialized with `li` — the
+isel's immediate-folding fact reports `use == 1` only, or the value would be read
+from an uninitialized register.
 
 **PowerPC and SystemZ domain organization**
 

@@ -674,6 +674,57 @@ static void test_call_result_across_call(void)
     rv_free(&env);
 }
 
+/* A constant used as the first operand of an arithmetic or logical op cannot
+ * be folded into the instruction's immediate field (that field is the second
+ * operand): it must be materialized.  A compare in the entry block defines a
+ * constant (10) in a register, and each arm adds a *different* constant (48
+ * on the left of ADD, 55 on the left of ADD) to a loaded value; the compiler
+ * once treated those left operands as foldable, dropped their `li`, and left
+ * the arm reading the stale compare constant.  Both the 48 and the 55 must
+ * therefore be materialized with `li`, not silently folded. */
+static void test_left_operand_constant_materialized(void)
+{
+    rv_env_t env = rv_new("left_const");
+    if (!env.mod) return;
+    anvil_ctx_t *ctx = env.ctx;
+    anvil_type_t *integer = anvil_type_i32(ctx);
+    anvil_type_t *params[] = { integer };
+    anvil_func_t *callee = anvil_func_declare(env.mod, "sink", anvil_type_func(ctx, integer, params, 1, false));
+    anvil_func_t *func = anvil_func_create(env.mod, "left_const", anvil_type_func(ctx, integer, params, 1, false), ANVIL_LINK_EXTERNAL);
+    anvil_block_t *then_block = anvil_block_create(func, "then");
+    anvil_block_t *else_block = anvil_block_create(func, "else");
+    if (callee && func && then_block && else_block) {
+        anvil_block_t *entry = anvil_func_get_entry(func);
+        anvil_value_t *load = anvil_func_get_param(func, 0);
+        anvil_set_insert_point(ctx, entry);
+        anvil_value_t *small = anvil_build_cmp_lt(ctx, load, anvil_const_i32(ctx, 10), "small");
+        CHECK(anvil_build_br_cond(ctx, small, then_block, else_block), "left-const branch built");
+
+        anvil_set_insert_point(ctx, then_block);
+        anvil_value_t *then_value = anvil_build_add(ctx, anvil_const_i32(ctx, 48), load, "then_value");
+        anvil_value_t *args[1] = { then_value };
+        anvil_value_t *call = NULL;
+        CHECK(anvil_build_call_checked(ctx, anvil_func_get_value(callee), args, 1, "call", &call), "then call built");
+        anvil_build_ret(ctx, call);
+
+        anvil_set_insert_point(ctx, else_block);
+        anvil_value_t *else_value = anvil_build_add(ctx, anvil_const_i32(ctx, 55), load, "else_value");
+        args[0] = else_value;
+        call = NULL;
+        CHECK(anvil_build_call_checked(ctx, anvil_func_get_value(callee), args, 1, "call", &call), "else call built");
+        anvil_build_ret(ctx, call);
+
+        char *text = rv_emit(&env, "left-operand constant");
+        if (text) {
+            check_contains(text, "li a", "left-operand constants materialized");
+            check_contains(text, ", 48", "then arm materializes 48");
+            check_contains(text, ", 55", "else arm materializes 55");
+            free(text);
+        }
+    }
+    rv_free(&env);
+}
+
 int main(void)
 {
     test_add_arguments();
@@ -693,6 +744,7 @@ int main(void)
     test_frame_layout();
     test_dynamic_alloca_frame();
     test_string_literal();
+    test_left_operand_constant_materialized();
 
     if (failures) {
         fprintf(stderr, "RISC-V RV32 backend: %d failure(s)\n", failures);

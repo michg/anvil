@@ -173,19 +173,24 @@ static void riscv_mark_value_read(riscv_mir_emit_t *emit, size_t index, const an
     }
 }
 
+/* An immediate can be folded in place only where the printer puts it in the
+ * instruction's own immediate field.  RISC-V's arithmetic and logical
+ * immediates are the second operand (`addi dst, lhs, imm` etc.); a constant
+ * first operand goes through riscv_operand, i.e. it must be materialized.
+ * Declaring operand 0 foldable here would leave it uninitialized. */
 static bool riscv_isel_takes_imm(void *ctx, size_t index, const anvil_mir_instr_info_t *info, size_t use, int64_t value)
 {
     (void)ctx;
     (void)index;
     switch (info->op) {
         case ANVIL_MIR_OP_ADD:
-            return riscv_fits_imm12(value);
+            return use == 1 && riscv_fits_imm12(value);
         case ANVIL_MIR_OP_SUB:
-            return riscv_fits_imm12(-value);
+            return use == 1 && riscv_fits_imm12(-value);
         case ANVIL_MIR_OP_AND:
         case ANVIL_MIR_OP_OR:
         case ANVIL_MIR_OP_XOR:
-            return riscv_fits_imm12(value);
+            return use == 1 && riscv_fits_imm12(value);
         case ANVIL_MIR_OP_SHL:
         case ANVIL_MIR_OP_SHR:
         case ANVIL_MIR_OP_SAR:
