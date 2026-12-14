@@ -266,6 +266,12 @@ a function uses go out through `anvil_gnu_emit_mir_strings` (`gnu_data.c`) in
 the object format's string section, escaped so the assembler reads back the
 same bytes.
 
+RISC-V addresses everything below its frame pointer with a negative offset and
+keeps the psABI record (the caller's `ra` at `s0 + 0`, its `s0` at `s0 + 4`)
+above the frame slots, which the prologue saves sp-relative before repointing
+`s0` so the record holds the caller's frame pointer; the epilogue reads `ra`
+before restoring `s0`, since `s0` is the record's base.
+
 **PowerPC and SystemZ domain organization**
 
 Each family owns lowering, MIR legality, allocation and emission. Target

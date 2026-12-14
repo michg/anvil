@@ -64,6 +64,7 @@ typedef struct {
     anvil_cpu_features_t features; /* the CPU model's extensions (RV32M, ...) */
     bool has_frame;
     bool uses_fp;               /* s0 addresses the frame (not only the record) */
+    bool needs_record;          /* ra and the caller's s0 are saved at s0 */
     bool failed;
 } riscv_mir_emit_t;
 
@@ -238,10 +239,14 @@ static bool riscv_build_frame(riscv_mir_emit_t *emit)
     }
     emit->outgoing_size = riscv_align_up(emit->outgoing_size, RISCV_STACK_ALIGN);
 
-    /* The slots are laid upward from s0 and addressed downward from there:
-     * a layer of slots at s0 - `end` .. s0, the saved registers below it.
-     * The frame slots come first, the spill slots below them. */
-    int lo = 0;
+    /* Everything below s0 is addressed `s0 + offset` with a negative offset:
+     * the saved registers first, then the frame slots, then the spill slots,
+     * each layer stacked below the one above it and never above s0, so no
+     * object shares an address with the record (ra at s0 + 0, the caller's s0
+     * at s0 + 4).  The slot layouts below their top report each slot's end, so
+     * a slot's base below a 16-byte aligned layer bottom `lo` is `lo - end`,
+     * which keeps every slot aligned because s0 and `lo` are 16-byte aligned. */
+    int lo = offset & ~(RISCV_STACK_ALIGN - 1);
     emit->num_frame_slot_offsets = anvil_mir_num_frame_slots(emit->mir);
     if (emit->num_frame_slot_offsets > 0) {
         emit->frame_slot_offsets = calloc(emit->num_frame_slot_offsets, sizeof(*emit->frame_slot_offsets));
@@ -251,8 +256,8 @@ static bool riscv_build_frame(riscv_mir_emit_t *emit)
         if (!anvil_mir_layout_frame_slots(emit->mir, 0, 4, RISCV_STACK_ALIGN, 0, true, emit->frame_slot_offsets, &end))
             return false;
         for (size_t i = 0; i < emit->num_frame_slot_offsets; i++)
-            emit->frame_slot_offsets[i] -= end;
-        lo = -end;
+            emit->frame_slot_offsets[i] = lo - emit->frame_slot_offsets[i];
+        lo -= end;
     }
 
     emit->num_spill_offsets = anvil_mir_num_spills(emit->mir);
@@ -264,22 +269,25 @@ static bool riscv_build_frame(riscv_mir_emit_t *emit)
         if (!anvil_mir_layout_spill_slots(emit->mir, 0, 4, RISCV_STACK_ALIGN, true, emit->spill_slot_offsets, &end))
             return false;
         for (size_t i = 0; i < emit->num_spill_offsets; i++)
-            emit->spill_slot_offsets[i] -= end;
+            emit->spill_slot_offsets[i] = lo - emit->spill_slot_offsets[i];
         lo -= end;
     }
-    lo = offset < lo ? offset : lo;
 
-    /* s0 covers the slots and saved registers below it; the record, the
-     * outgoing arguments and a va_start save area above it move it down, so
-     * everything stays inside one 16-byte aligned allocation.  A function
-     * that neither records its caller nor calls anyone is a leaf: it keeps
-     * its slots at s0 and only the slots size its frame. */
-    int above = anvil_mir_needs_frame_record(emit->mir) ? emit->outgoing_size + RISCV_FRAME_HEADER : 0;
+    /* s0 addresses the frame when the function has slots, spilled values or
+     * saved registers (`lo` is below s0) or must save its caller's s0.  A
+     * function that sets s0 must preserve the caller's copy, so it needs the
+     * record too; a leaf that touches neither is a leaf that keeps no state
+     * across a call and needs no record. */
+    emit->uses_fp = lo < 0 || emit->num_frame_slot_offsets > 0 || emit->num_spill_offsets > 0;
+    /* The epilogue reads the record through s0, and s0's caller copy is saved
+     * in the record, so a function with a record always sets s0. */
+    emit->needs_record = anvil_mir_needs_frame_record(emit->mir) || emit->uses_fp;
+    emit->uses_fp = emit->uses_fp || emit->needs_record;
+    int above = emit->needs_record ? emit->outgoing_size + RISCV_FRAME_HEADER : 0;
     emit->fp_from_sp = riscv_align_up(riscv_align_up(-lo, RISCV_STACK_ALIGN) + above, RISCV_STACK_ALIGN);
     emit->frame_span = riscv_align_up(emit->fp_from_sp + above, RISCV_STACK_ALIGN);
     emit->located = above + (emit->frame_span - emit->fp_from_sp);
     emit->has_frame = emit->frame_span > 0;
-    emit->uses_fp = lo < 0 || emit->num_frame_slot_offsets > 0;
     return true;
 }
 
@@ -335,8 +343,11 @@ static void riscv_emit_record(riscv_mir_emit_t *emit, const char *op, bool resto
     const char *ra = riscv_gpr_names[RISCV_GPR_RA];
     const char *fp = riscv_gpr_names[emit->desc->fp_reg];
     if (restore) {
-        riscv_load_from(emit, op, fp, fp, RISCV_RECORD_FP);
+        /* ra before fp: fp is the record base, so it must stay the frame
+         * pointer until ra is read; restoring it first would aim the ra load
+         * at the caller's frame. */
         riscv_load_from(emit, op, ra, fp, RISCV_RECORD_RA);
+        riscv_load_from(emit, op, fp, fp, RISCV_RECORD_FP);
         return;
     }
     riscv_load_from(emit, op, ra, fp, RISCV_RECORD_RA);
@@ -351,9 +362,16 @@ static void riscv_emit_prologue(riscv_mir_emit_t *emit)
         return;
 
     riscv_emit_sp_offset(emit, "sub", -(int64_t)emit->frame_span);
+    if (emit->needs_record) {
+        /* Save the caller's ra and s0 into the record at the incoming fp, sp
+         * relative, before fp is repointed at this frame; storing through fp
+         * afterwards would write the callee's own fp over the caller's. */
+        const char *sp = riscv_gpr_names[RISCV_GPR_SP];
+        riscv_load_from(emit, "sw", riscv_gpr_names[RISCV_GPR_RA], sp, (int64_t)emit->fp_from_sp + RISCV_RECORD_RA);
+        riscv_load_from(emit, "sw", riscv_gpr_names[emit->desc->fp_reg], sp, (int64_t)emit->fp_from_sp + RISCV_RECORD_FP);
+    }
     if (emit->uses_fp)
         riscv_address_from(emit, riscv_gpr_names[emit->desc->fp_reg], riscv_gpr_names[RISCV_GPR_SP], emit->fp_from_sp);
-    riscv_emit_record(emit, "sw", false);
 
     for (int index = 0; index < RISCV_NUM_SAVED; index++)
         if (emit->saved_offsets[index] >= 0)
@@ -396,7 +414,8 @@ static void riscv_emit_epilogue(riscv_mir_emit_t *emit)
         if (emit->saved_offsets[index] >= 0)
             riscv_frame_access(emit, "lw", riscv_gpr_names[RISCV_GPR_S1 + index], emit->saved_offsets[index]);
 
-    riscv_emit_record(emit, "lw", true);
+    if (emit->needs_record)
+        riscv_emit_record(emit, "lw", true);
     riscv_emit_sp_offset(emit, "add", emit->frame_span);
     anvil_strbuf_append(&emit->code, "\tret\n");
 }

@@ -524,8 +524,14 @@ static void test_frame_layout(void)
             long fp = place ? strtol(place + strlen("addi s0, sp, "), NULL, 10) : 0;
             CHECK(line != NULL && span > 0 && span % 16 == 0, "frame layout: allocation is a 16-byte multiple");
             CHECK(place != NULL, "frame layout: s0 placed in the allocation");
-            check_contains(text, "sw ra, 0(s0)", "frame layout: record at s0");
-            check_contains(text, "sw s0, 4(s0)", "frame layout: saved s0 in the record");
+            /* The record keeps the caller's ra and s0, saved sp-relative before
+             * s0 is repointed, so it holds the caller's frame pointer. */
+            char record_ra[48];
+            char record_fp[48];
+            snprintf(record_ra, sizeof(record_ra), "sw ra, %ld(sp)", fp + 0);
+            snprintf(record_fp, sizeof(record_fp), "sw s0, %ld(sp)", fp + 4);
+            check_contains(text, record_ra, "frame layout: record at s0");
+            check_contains(text, record_fp, "frame layout: saved s0 in the record");
             check_contains(text, "addi sp, sp, ", "frame layout: epilogue releases the allocation");
             CHECK(fp >= 128 + 16, "frame layout: s0 above the array slot");
             CHECK(fp + 8 <= span, "frame layout: record inside the allocation");
