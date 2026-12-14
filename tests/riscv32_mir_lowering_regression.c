@@ -282,7 +282,9 @@ static void test_branch_and_select(void)
         char *text = rv_emit(&env, "branch and select");
         if (text) {
             check_contains(text, "slt", "signed compare");
-            check_contains(text, "beqz", "conditional branch");
+            /* The result shares an arm's register (the select copies the
+             * other arm conditionally): the branch skips that copy. */
+            check_contains(text, strstr(text, "\tbeqz ") ? "beqz" : "bnez", "conditional branch");
             free(text);
         }
     }

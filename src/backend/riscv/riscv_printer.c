@@ -219,13 +219,20 @@ static bool riscv_isel_takes_symbol(void *ctx, size_t index, const anvil_mir_ins
 static bool riscv_build_frame(riscv_mir_emit_t *emit)
 {
     for (int i = 0; i < RISCV_NUM_SAVED; i++)
-        emit->saved_offsets[i] = -1;
+        emit->saved_offsets[i] = 0;
 
-    /* Saved registers first, below s0. */
+    /* Saved registers first, below s0: the callee-saved registers of the
+     * allocation pool the function writes (a call preserves them).  Offsets
+     * are negative (s0 relative), so zero marks an unused slot. */
     int offset = 0;
-    for (int reg = RISCV_GPR_S1; reg <= RISCV_GPR_S11; reg++)
-        if (anvil_mir_isel_writes(emit->mir, &emit->isel, ANVIL_MIR_REG_GPR, reg))
-            emit->saved_offsets[reg - RISCV_GPR_S1] = offset -= 4;
+    int pool[RISCV_NUM_GPRS];
+    for (int i = 0; i < emit->desc->num_alloc_gprs; i++)
+        pool[i] = emit->desc->alloc_gprs[i];
+    int saved[RISCV_NUM_GPRS];
+    size_t num_saved = anvil_mir_isel_saved_registers(emit->mir, &emit->isel, ANVIL_MIR_REG_GPR, pool,
+                                                      (size_t)emit->desc->num_alloc_gprs, emit->desc->call_gpr_clobbers, saved);
+    for (size_t i = 0; i < num_saved; i++)
+        emit->saved_offsets[saved[i] - RISCV_GPR_S1] = offset -= 4;
 
     size_t num_instrs = anvil_mir_num_instrs(emit->mir);
     for (size_t index = 0; index < num_instrs; index++) {
@@ -359,6 +366,26 @@ static void riscv_emit_record(riscv_mir_emit_t *emit, const char *op, bool resto
     riscv_load_from(emit, op, fp, fp, RISCV_RECORD_FP);
 }
 
+/* The prologue part of va_start: each va_start's register save area gets the
+ * incoming a0-a5 before any body instruction can overwrite them (the body
+ * ones may be allocated those registers). */
+static void riscv_emit_variadic_register_save(riscv_mir_emit_t *emit)
+{
+    size_t num_instrs = anvil_mir_num_instrs(emit->mir);
+    for (size_t index = 0; index < num_instrs; index++) {
+        anvil_mir_instr_info_t info;
+        if (!anvil_mir_get_instr_info(emit->mir, index, &info)) {
+            emit->failed = true;
+            return;
+        }
+        if (info.op != ANVIL_MIR_OP_VA_START || info.frame_slot < 0 || (size_t)info.frame_slot >= emit->num_frame_slot_offsets)
+            continue;
+        int64_t save = emit->frame_slot_offsets[info.frame_slot];
+        for (int arg = 0; arg < emit->desc->num_gpr_args; arg++)
+            riscv_frame_access(emit, "sw", riscv_gpr_names[RISCV_GPR_A0 + arg], save + arg * 4);
+    }
+}
+
 static void riscv_emit_prologue(riscv_mir_emit_t *emit)
 {
     const char *name = anvil_mir_func_name(emit->mir);
@@ -378,8 +405,10 @@ static void riscv_emit_prologue(riscv_mir_emit_t *emit)
     if (emit->uses_fp)
         riscv_address_from(emit, riscv_gpr_names[emit->desc->fp_reg], riscv_gpr_names[RISCV_GPR_SP], emit->fp_from_sp);
 
+    riscv_emit_variadic_register_save(emit);
+
     for (int index = 0; index < RISCV_NUM_SAVED; index++)
-        if (emit->saved_offsets[index] >= 0)
+        if (emit->saved_offsets[index] != 0)
             riscv_frame_access(emit, "sw", riscv_gpr_names[RISCV_GPR_S1 + index], emit->saved_offsets[index]);
 }
 
@@ -416,7 +445,7 @@ static void riscv_emit_epilogue(riscv_mir_emit_t *emit)
     }
 
     for (int index = RISCV_NUM_SAVED - 1; index >= 0; index--)
-        if (emit->saved_offsets[index] >= 0)
+        if (emit->saved_offsets[index] != 0)
             riscv_frame_access(emit, "lw", riscv_gpr_names[RISCV_GPR_S1 + index], emit->saved_offsets[index]);
 
     if (emit->needs_record)
@@ -806,11 +835,17 @@ static void riscv_emit_select(riscv_mir_emit_t *emit, size_t index, const anvil_
     char label[160];
     snprintf(label, sizeof(label), ".L%s_select_%u", anvil_mir_func_name(emit->mir), (unsigned)index);
     /* RV32I has no conditional move: the destination starts at the else
-     * value (an assignment never reads what it overwrites) and the then
-     * value replaces it when the condition holds. */
-    riscv_emit_mv(emit, dst, e);
-    anvil_strbuf_appendf(&emit->code, "\tbeqz %s, %s\n", c, label);
-    riscv_emit_mv(emit, dst, t);
+     * value and the then value replaces it when the condition holds.  A
+     * destination that already holds the then value copies only the else
+     * arm (copying the else value first would destroy the then value). */
+    if (strcmp(dst, t) == 0 && strcmp(dst, e) != 0) {
+        anvil_strbuf_appendf(&emit->code, "\tbnez %s, %s\n", c, label);
+        riscv_emit_mv(emit, dst, e);
+    } else {
+        riscv_emit_mv(emit, dst, e);
+        anvil_strbuf_appendf(&emit->code, "\tbeqz %s, %s\n", c, label);
+        riscv_emit_mv(emit, dst, t);
+    }
     anvil_strbuf_appendf(&emit->code, "%s:\n", label);
 }
 
@@ -909,8 +944,6 @@ static void riscv_emit_va_start(riscv_mir_emit_t *emit, const anvil_mir_instr_in
     int64_t save = base;
     int64_t state = base + (int64_t)emit->desc->num_gpr_args * 4;
     const char *dst = riscv_reg_name(emit, info->def);
-    for (int arg = 0; arg < emit->desc->num_gpr_args; arg++)
-        riscv_frame_access(emit, "sw", riscv_gpr_names[RISCV_GPR_A0 + arg], save + arg * 4);
     int64_t stack = emit->located;
     const char *fp = riscv_gpr_names[emit->desc->fp_reg];
     riscv_address_from(emit, riscv_temp(0), fp, stack);
