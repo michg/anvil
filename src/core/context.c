@@ -716,6 +716,30 @@ anvil_reloc_model_t anvil_ctx_get_reloc_model(anvil_ctx_t *ctx)
     return ops && ops->default_reloc_model ? ops->default_reloc_model(ctx->backend) : ANVIL_RELOC_STATIC;
 }
 
+anvil_error_t anvil_ctx_set_riscv_gp_model(anvil_ctx_t *ctx, anvil_riscv_gp_model_t model)
+{
+    if (!ctx) return ANVIL_ERR_INVALID_ARG;
+    if ((unsigned)model > (unsigned)ANVIL_RISCV_GP_NO_RELAX)
+        return ANVIL_ERR_INVALID_ARG;
+    if (!ctx->target_configured) {
+        anvil_set_error(ctx, ANVIL_ERR_NO_TARGET, "Select a target before setting the RISC-V global pointer model");
+        return ANVIL_ERR_NO_TARGET;
+    }
+    if (ctx->arch != ANVIL_ARCH_RISCV32) {
+        anvil_set_error(ctx, ANVIL_ERR_INVALID_ARG, "The RISC-V global pointer model applies to the RISC-V targets only");
+        return ANVIL_ERR_INVALID_ARG;
+    }
+    ctx->riscv_gp_model = model;
+    return ANVIL_OK;
+}
+
+anvil_riscv_gp_model_t anvil_ctx_get_riscv_gp_model(anvil_ctx_t *ctx)
+{
+    if (!ctx || ctx->arch != ANVIL_ARCH_RISCV32 || ctx->riscv_gp_model == ANVIL_RISCV_GP_DEFAULT)
+        return ANVIL_RISCV_GP_RELAX;
+    return ctx->riscv_gp_model;
+}
+
 bool anvil_symbol_uses_got(anvil_ctx_t *ctx, const anvil_value_t *symbol)
 {
     if (!ctx || !symbol)

@@ -34,6 +34,7 @@ static void print_usage(const char *prog)
     printf("  -fwrapv           Signed integer overflow wraps (otherwise undefined, as in ISO C)\n");
     printf("  -fPIC, -fPIE      Position-independent code for a shared object / executable\n");
     printf("  -fno-pic          Static code (absolute or PC-relative addresses)\n");
+    printf("  -mno-relax-gp     RISC-V: do not let the linker turn symbol references into gp-relative accesses\n");
     printf("  -E                Preprocess only\n");
     printf("  -fsyntax-only     Parse and check syntax only\n");
     printf("  -dump-ast         Print AST\n");
@@ -659,6 +660,12 @@ int main(int argc, char **argv)
             strcmp(arg, "-fno-pic") == 0 || strcmp(arg, "-fno-pie") == 0)
         {
             opts.reloc_model = strcasecmp(arg, "-fpic") == 0 ? ANVIL_RELOC_PIC : strcasecmp(arg, "-fpie") == 0 ? ANVIL_RELOC_PIE : ANVIL_RELOC_STATIC;
+            continue;
+        }
+
+        if (strcmp(arg, "-mno-relax-gp") == 0 || strcmp(arg, "-mrelax-gp") == 0)
+        {
+            opts.riscv_gp_model = strcmp(arg, "-mno-relax-gp") == 0 ? ANVIL_RISCV_GP_NO_RELAX : ANVIL_RISCV_GP_RELAX;
             continue;
         }
 

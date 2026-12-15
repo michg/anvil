@@ -128,6 +128,22 @@ typedef enum {
     ANVIL_RELOC_PIC
 } anvil_reloc_model_t;
 
+/* Whether RISC-V code may let the linker rewrite a symbol reference into a
+ * gp-relative access (the psABI's global-pointer relaxation: a lui %hi/%lo
+ * or auipc %pcrel_hi/lo pair becomes addi ..., gp).  Such code needs gp to
+ * hold __global_pointer$ at run time; a bare-metal program whose startup
+ * never sets gp must not get it.
+ *   DEFAULT  - linkers may relax (the toolchain default).
+ *   RELAX    - same as DEFAULT, stated explicitly.
+ *   NO_RELAX - symbol reference sequences are emitted under `.option
+ *              norelax`, so the assembler emits no R_RISCV_RELAX and the
+ *              linker never turns them into gp-relative accesses. */
+typedef enum {
+    ANVIL_RISCV_GP_DEFAULT = 0,
+    ANVIL_RISCV_GP_RELAX,
+    ANVIL_RISCV_GP_NO_RELAX
+} anvil_riscv_gp_model_t;
+
 /* Data types */
 typedef enum {
     ANVIL_TYPE_VOID,
@@ -457,6 +473,14 @@ anvil_abi_t anvil_ctx_get_abi(anvil_ctx_t *ctx);
 anvil_error_t anvil_ctx_set_reloc_model(anvil_ctx_t *ctx, anvil_reloc_model_t model);
 /* The effective model: the one set, or the target's default. */
 anvil_reloc_model_t anvil_ctx_get_reloc_model(anvil_ctx_t *ctx);
+
+/* Selects whether RISC-V symbol references may become gp-relative at link
+ * time (see anvil_riscv_gp_model_t).  Only the RISC-V targets accept it;
+ * DEFAULT/RELAX keep the toolchain's relaxation, NO_RELAX emits the
+ * reference sequences under `.option norelax`. */
+anvil_error_t anvil_ctx_set_riscv_gp_model(anvil_ctx_t *ctx, anvil_riscv_gp_model_t model);
+/* The effective model: the one set, or the target's default (RELAX). */
+anvil_riscv_gp_model_t anvil_ctx_get_riscv_gp_model(anvil_ctx_t *ctx);
 
 /* Set floating-point format (for architectures that support multiple formats) */
 anvil_error_t anvil_ctx_set_fp_format(anvil_ctx_t *ctx, anvil_fp_format_t fp_format);

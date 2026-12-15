@@ -109,6 +109,14 @@ bool mcc_codegen_set_target(mcc_codegen_t *cg, mcc_arch_t arch)
         return false;
     }
 
+    /* Whether the linker may turn RISC-V symbol references into gp-relative
+     * accesses (needs gp initialized at run time). */
+    if (cg->mcc_ctx->options.riscv_gp_model &&
+        anvil_ctx_set_riscv_gp_model(cg->anvil_ctx, (anvil_riscv_gp_model_t)cg->mcc_ctx->options.riscv_gp_model) != ANVIL_OK) {
+        mcc_error(cg->mcc_ctx, "cannot select the RISC-V global pointer model: %s", anvil_ctx_get_error(cg->anvil_ctx));
+        return false;
+    }
+
     /* The CPU model decides which instructions the backend may use. */
     const char *cpu_name = cg->mcc_ctx->options.cpu;
     if (cpu_name) {

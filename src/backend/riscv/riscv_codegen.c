@@ -106,7 +106,7 @@ static anvil_error_t riscv_emit_func(anvil_backend_t *be, anvil_func_t *func, ch
         return ANVIL_ERR_CODEGEN;
     char *text = NULL;
     size_t text_len = 0;
-    bool ok = anvil_riscv_emit_mir(priv->desc, mir, &text, &text_len);
+    bool ok = anvil_riscv_emit_mir(priv->desc, mir, anvil_ctx_get_riscv_gp_model(priv->ctx), &text, &text_len);
     anvil_mir_func_destroy(mir);
 
     if (!ok || !text) {

@@ -62,6 +62,7 @@ typedef struct {
     int fp_from_sp;             /* s0's offset from the allocated sp: -lo */
     int located;                /* the offset from s0 of the caller's first stack word */
     anvil_cpu_features_t features; /* the CPU model's extensions (RV32M, ...) */
+    anvil_riscv_gp_model_t gp_model; /* whether symbol references may relax to gp-relative */
     bool has_frame;
     bool uses_fp;               /* s0 addresses the frame (not only the record) */
     bool needs_record;          /* ra and the caller's s0 are saved at s0 */
@@ -767,8 +768,27 @@ static void riscv_emit_cast(riscv_mir_emit_t *emit, size_t index, const anvil_mi
     }
 }
 
-/* A base and a displacement that fits the load/store's 12-bit field: the
- * displacement's high bits go to a temporary when they do not. */
+/* `dst` = the address of `symbol` + `addend`, as the `la` pseudo (an auipc +
+ * addi pc-relative pair the linker relocates).  With NO_RELAX the pair sits
+ * under `.option norelax`: the assembler then emits no R_RISCV_RELAX, and
+ * because the psABI only relaxes a candidate relocation that has
+ * R_RISCV_RELAX beside it, the linker leaves the pair as written, so nothing
+ * depends on gp holding __global_pointer$.  The option stack makes the
+ * region local to this sequence. */
+static void riscv_emit_symbol(riscv_mir_emit_t *emit, const char *dst, const char *symbol, int64_t addend)
+{
+    char expression[256];
+    if (addend != 0)
+        snprintf(expression, sizeof(expression), "%s+%lld", symbol, (long long)addend);
+    else
+        snprintf(expression, sizeof(expression), "%s", symbol);
+    if (emit->gp_model == ANVIL_RISCV_GP_NO_RELAX)
+        anvil_strbuf_append(&emit->code, "\t.option push\n\t.option norelax\n");
+    anvil_strbuf_appendf(&emit->code, "\tla %s, %s\n", dst, expression);
+    if (emit->gp_model == ANVIL_RISCV_GP_NO_RELAX)
+        anvil_strbuf_append(&emit->code, "\t.option pop\n");
+}
+
 static const char *riscv_address(riscv_mir_emit_t *emit, const char *base, int64_t displacement, int slot, char *out, size_t len)
 {
     if (riscv_fits_imm12(displacement)) {
@@ -1027,10 +1047,7 @@ static void riscv_emit_op(riscv_mir_emit_t *emit, size_t index, const anvil_mir_
         case ANVIL_MIR_OP_SYMBOL_ADDR: {
             const char *dst = riscv_reg_name(emit, info->def);
             if (info->symbol && info->symbol[0]) {
-                if (info->has_imm && info->imm != 0)
-                    anvil_strbuf_appendf(&emit->code, "\tla %s, %s+%lld\n", dst, info->symbol, (long long)info->imm);
-                else
-                    anvil_strbuf_appendf(&emit->code, "\tla %s, %s\n", dst, info->symbol);
+                riscv_emit_symbol(emit, dst, info->symbol, info->has_imm ? info->imm : 0);
             } else if (info->has_imm) {
                 riscv_load_imm(emit, dst, info->imm);
             } else {
@@ -1159,7 +1176,8 @@ static void riscv_emit_op(riscv_mir_emit_t *emit, size_t index, const anvil_mir_
     }
 }
 
-bool anvil_riscv_emit_mir(const riscv_target_desc_t *desc, const anvil_mir_func_t *mir, char **out, size_t *len)
+bool anvil_riscv_emit_mir(const riscv_target_desc_t *desc, const anvil_mir_func_t *mir, anvil_riscv_gp_model_t gp_model, char **out,
+                          size_t *len)
 {
     if (!desc || !mir || !out)
         return false;
@@ -1172,6 +1190,7 @@ bool anvil_riscv_emit_mir(const riscv_target_desc_t *desc, const anvil_mir_func_
     emit.mir = mir;
     emit.desc = desc;
     emit.features = anvil_mir_func_cpu_features(mir);
+    emit.gp_model = gp_model == ANVIL_RISCV_GP_NO_RELAX ? ANVIL_RISCV_GP_NO_RELAX : ANVIL_RISCV_GP_RELAX;
     emit.block = ANVIL_MIR_NO_BLOCK;
     anvil_strbuf_init(&emit.code);
     if (!emit.code.data)

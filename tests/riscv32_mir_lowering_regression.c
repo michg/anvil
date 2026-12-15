@@ -727,6 +727,95 @@ static void test_left_operand_constant_materialized(void)
     rv_free(&env);
 }
 
+/* A symbol reference must not become a gp-relative access when the context
+ * asks for no relaxation: the emitted `la` sits between `.option push`,
+ * `.option norelax` and `.option pop`, so the assembler emits no
+ * R_RISCV_RELAX and the linker's global-pointer relaxation has no candidate.
+ * Under the default (RELAX) the same reference carries no such region. */
+static void test_riscv_gp_relaxation(void)
+{
+    rv_env_t env = rv_new("gp_relax");
+    if (!env.mod) return;
+    anvil_ctx_t *ctx = env.ctx;
+    anvil_type_t *integer = anvil_type_i32(ctx);
+    anvil_value_t *counter = anvil_module_add_global(env.mod, "counter", integer, ANVIL_LINK_EXTERNAL);
+    CHECK(counter != NULL, "gp_relax: global created");
+    if (counter)
+        anvil_global_set_initializer(counter, anvil_const_i32(ctx, 0));
+    anvil_type_t *params[] = { integer };
+    anvil_func_t *func = anvil_func_create(env.mod, "get", anvil_type_func(ctx, integer, params, 1, false), ANVIL_LINK_EXTERNAL);
+    if (counter && func) {
+        anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+        anvil_value_t *loaded = anvil_build_load(ctx, integer, anvil_const_symbol_addr(counter), "v");
+        anvil_build_ret(ctx, loaded);
+        char *text = rv_emit(&env, "gp_relax default");
+        if (text) {
+            check_contains(text, "la ", "gp_relax default: symbol reference is an la");
+            check_not_contains(text, "norelax", "gp_relax default: relaxation stays enabled");
+            free(text);
+        }
+    }
+    rv_free(&env);
+
+    env = rv_new("gp_relax_nr");
+    if (!env.mod) return;
+    ctx = env.ctx;
+    if (anvil_ctx_set_riscv_gp_model(ctx, ANVIL_RISCV_GP_NO_RELAX) != ANVIL_OK) {
+        CHECK(false, "gp_relax: NO_RELAX accepted on RISC-V");
+        rv_free(&env);
+        return;
+    }
+    CHECK(anvil_ctx_get_riscv_gp_model(ctx) == ANVIL_RISCV_GP_NO_RELAX, "gp_relax: getter reports NO_RELAX");
+    integer = anvil_type_i32(ctx);
+    counter = anvil_module_add_global(env.mod, "counter", integer, ANVIL_LINK_EXTERNAL);
+    if (counter)
+        anvil_global_set_initializer(counter, anvil_const_i32(ctx, 0));
+    func = anvil_func_create(env.mod, "get", anvil_type_func(ctx, integer, params, 1, false), ANVIL_LINK_EXTERNAL);
+    if (counter && func) {
+        anvil_set_insert_point(ctx, anvil_func_get_entry(func));
+        anvil_value_t *loaded = anvil_build_load(ctx, integer, anvil_const_symbol_addr(counter), "v");
+        anvil_build_ret(ctx, loaded);
+        char *text = rv_emit(&env, "gp_relax norelax");
+        if (text) {
+            check_contains(text, "\t.option norelax\n", "gp_relax norelax: sequence is under norelax");
+            check_contains(text, "\tla ", "gp_relax norelax: symbol reference is still an la");
+            free(text);
+        }
+    }
+    rv_free(&env);
+}
+
+/* The RISC-V global-pointer model is accepted only once the RISC-V target is
+ * selected, and is rejected on another target. */
+static void test_riscv_gp_model_context(void)
+{
+    anvil_ctx_t *bare = anvil_ctx_create();
+    if (!bare) {
+        CHECK(false, "gp_model: context created");
+        return;
+    }
+    CHECK(anvil_ctx_set_riscv_gp_model(bare, ANVIL_RISCV_GP_NO_RELAX) == ANVIL_ERR_NO_TARGET, "gp_model: needs a target first");
+    anvil_ctx_destroy(bare);
+
+    anvil_ctx_t *x86 = anvil_ctx_create_for_target(ANVIL_ARCH_X86_64);
+    if (!x86) {
+        CHECK(false, "gp_model: x86-64 context created");
+        return;
+    }
+    CHECK(anvil_ctx_set_riscv_gp_model(x86, ANVIL_RISCV_GP_NO_RELAX) == ANVIL_ERR_INVALID_ARG, "gp_model: rejected on x86-64");
+    anvil_ctx_destroy(x86);
+
+    anvil_ctx_t *rv = anvil_ctx_create_for_target(ANVIL_ARCH_RISCV32);
+    if (!rv) {
+        CHECK(false, "gp_model: riscv context created");
+        return;
+    }
+    CHECK(anvil_ctx_get_riscv_gp_model(rv) == ANVIL_RISCV_GP_RELAX, "gp_model: default is RELAX");
+    CHECK(anvil_ctx_set_riscv_gp_model(rv, ANVIL_RISCV_GP_NO_RELAX) == ANVIL_OK, "gp_model: NO_RELAX accepted");
+    CHECK(anvil_ctx_get_riscv_gp_model(rv) == ANVIL_RISCV_GP_NO_RELAX, "gp_model: getter reports NO_RELAX");
+    anvil_ctx_destroy(rv);
+}
+
 int main(void)
 {
     test_add_arguments();
@@ -747,6 +836,8 @@ int main(void)
     test_dynamic_alloca_frame();
     test_string_literal();
     test_left_operand_constant_materialized();
+    test_riscv_gp_relaxation();
+    test_riscv_gp_model_context();
 
     if (failures) {
         fprintf(stderr, "RISC-V RV32 backend: %d failure(s)\n", failures);

@@ -374,6 +374,7 @@ struct anvil_ctx {
     anvil_fp_format_t fp_format;  /* Floating-point format */
     anvil_abi_t abi;              /* OS ABI / platform variant */
     anvil_reloc_model_t reloc_model; /* as set; DEFAULT until then */
+    anvil_riscv_gp_model_t riscv_gp_model; /* as set; DEFAULT until then */
     anvil_data_layout_t data_layout;
     bool target_configured;
     bool target_frozen;

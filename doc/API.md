@@ -248,6 +248,47 @@ Gets the current floating-point format.
 
 **Returns:** Current FP format.
 
+### anvil_ctx_set_riscv_gp_model
+
+```c
+anvil_error_t anvil_ctx_set_riscv_gp_model(anvil_ctx_t *ctx, anvil_riscv_gp_model_t model);
+```
+
+Selects whether RISC-V symbol references may be turned into gp-relative
+accesses by the linker's global-pointer relaxation.  `ANVIL_RISCV_GP_RELAX`
+(the default) emits plain `la`, whose `R_RISCV_RELAX` lets the linker relax a
+capable sequence to `addi reg, gp, offset`; `ANVIL_RISCV_GP_NO_RELAX` emits it
+inside `.option push` / `.option norelax` / `.option pop`, so the assembler
+emits no `R_RISCV_RELAX` and the linker leaves the pc-relative pair alone.
+Accepts the RISC-V targets only.
+
+**Parameters:**
+- `ctx`: Context (RISC-V target selected)
+- `model`: `ANVIL_RISCV_GP_DEFAULT`, `ANVIL_RISCV_GP_RELAX`, `ANVIL_RISCV_GP_NO_RELAX`
+
+**Returns:** `ANVIL_OK` on success, `ANVIL_ERR_NO_TARGET` before a target,
+`ANVIL_ERR_INVALID_ARG` for another architecture.
+
+**Example:**
+```c
+anvil_ctx_set_target(ctx, ANVIL_ARCH_RISCV32);
+anvil_ctx_set_riscv_gp_model(ctx, ANVIL_RISCV_GP_NO_RELAX); /* startup never sets gp */
+```
+
+### anvil_ctx_get_riscv_gp_model
+
+```c
+anvil_riscv_gp_model_t anvil_ctx_get_riscv_gp_model(anvil_ctx_t *ctx);
+```
+
+Gets the effective RISC-V global-pointer model (the one set, or
+`ANVIL_RISCV_GP_RELAX` when none was set).
+
+**Parameters:**
+- `ctx`: Context
+
+**Returns:** The effective model.
+
 ## CPU Model API
 
 The CPU model system allows target-specific code generation by specifying the exact processor model. Each CPU model has a set of features (instruction set extensions) that can be queried and used to generate optimized code.

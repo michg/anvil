@@ -76,6 +76,7 @@ struct mcc_options {
     bool no_math_errno;            /* Math routines need not set errno (-fno-math-errno). */
     bool wrapv;                    /* Signed integer overflow wraps (-fwrapv). */
     int reloc_model;               /* anvil_reloc_model_t: -fPIC, -fPIE, -fno-pic (0: target default) */
+    int riscv_gp_model;            /* anvil_riscv_gp_model_t: -mrelax-gp, -mno-relax-gp (0: target default) */
     mcc_c_std_t c_std;              /* C language standard (-std=) */
     
     /* Output control */

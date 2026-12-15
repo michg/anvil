@@ -1823,6 +1823,33 @@ both backends have MachineIR lowering regression tests
 x86-32 output is execution-validated by assembling with `as --32` and linking
 with `gcc -m32`.
 
+## RISC-V Backend Implementation Notes
+
+### Global pointer model (`anvil_ctx_set_riscv_gp_model`)
+
+RISC-V has no explicit gp-relative relocation.  The psABI realizes gp-relative
+accesses through the **linker's global-pointer relaxation**: a symbol reference
+emitted as `auipc %pcrel_hi` + `addi %pcrel_lo` (the `la` pseudo) or
+`lui %hi` + `addi %lo` carries an `R_RISCV_RELAX` beside each relocated
+instruction, and when the symbol lies within ±2 KiB of `__global_pointer$`
+the linker replaces the pair with a single `addi reg, gp, offset`.  That
+relaxed code needs `gp` to hold `__global_pointer$` at run time; a bare-metal
+program whose startup never initializes `gp` (or that links without
+`__global_pointer$`) then faults on the first relaxed access.
+
+`anvil_ctx_set_riscv_gp_model` selects whether the backend allows that
+relaxation for the symbol references it emits:
+
+| Model | Assembly | Object |
+|---|---|---|
+| `ANVIL_RISCV_GP_RELAX` (default) | plain `la` | has `R_RISCV_RELAX`, linker may relax to gp-relative |
+| `ANVIL_RISCV_GP_NO_RELAX` | `la` inside `.option push` / `.option norelax` / `.option pop` | assembler emits no `R_RISCV_RELAX`, linker leaves the auipc/addi pair untouched |
+
+The option applies to the RISC-V targets only (`anvil_ctx_set_riscv_gp_model`
+returns `ANVIL_ERR_NO_TARGET` before a target is selected and
+`ANVIL_ERR_INVALID_ARG` on another architecture).  MCC exposes it as
+`-mno-relax-gp` / `-mrelax-gp`.
+
 ## Debugging Tips
 
 1. **Print IR**: Add debug output to see what IR you're processing

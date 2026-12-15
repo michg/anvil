@@ -84,7 +84,12 @@ bool anvil_riscv_build_va_copy_into(anvil_backend_t *be, anvil_value_t *destinat
 /* Legality for the target, then allocation and spill materialization. */
 bool anvil_riscv_regalloc_mir(const riscv_target_desc_t *desc, anvil_mir_func_t *mir);
 
-/* Allocated MachineIR to GAS text for the RV32 targets. */
-bool anvil_riscv_emit_mir(const riscv_target_desc_t *desc, const anvil_mir_func_t *mir, char **out, size_t *len);
+/* Allocated MachineIR to GAS text for the RV32 targets.  `gp_model` says
+ * whether the linker may rewrite a symbol reference into a gp-relative
+ * access: ANVIL_RISCV_GP_NO_RELAX emits the reference sequences under
+ * `.option norelax`, so no R_RISCV_RELAX reaches the linker and none of the
+ * relaxed gp forms appear. */
+bool anvil_riscv_emit_mir(const riscv_target_desc_t *desc, const anvil_mir_func_t *mir, anvil_riscv_gp_model_t gp_model, char **out,
+                          size_t *len);
 
 #endif /* ANVIL_BACKEND_RISCV_INTERNAL_H */
