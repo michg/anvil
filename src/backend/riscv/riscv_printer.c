@@ -82,15 +82,6 @@ static int riscv_bytes(uint16_t size_bits)
     return size_bits > 32 ? 4 : (int)((size_bits + 7) / 8);
 }
 
-/* The 32-bit value a load or store of a narrow vreg transfers: a load and a
- * store both read and write a whole register, and a narrow store leaves the
- * bits above its width (which the value may hold) untouched in memory's
- * budget only at full width. */
-static uint16_t riscv_access_bits(const anvil_mir_vreg_info_t *info)
-{
-    return info->size_bits < 32 ? 32 : info->size_bits;
-}
-
 static bool riscv_is_power_of_two(int64_t value)
 {
     return value > 0 && (value & (value - 1)) == 0;
@@ -461,9 +452,11 @@ static void riscv_emit_epilogue(riscv_mir_emit_t *emit)
  * emits it in place. */
 static const char *riscv_operand(riscv_mir_emit_t *emit, anvil_mir_vreg_t vreg, int slot, int64_t *constant)
 {
-    if (anvil_mir_isel_constant(&emit->isel, vreg, constant) && !anvil_mir_isel_materialize(&emit->isel, vreg)) {
+    int64_t value = 0;
+    if (anvil_mir_isel_constant(&emit->isel, vreg, &value) && !anvil_mir_isel_materialize(&emit->isel, vreg)) {
+        *constant = value;
         const char *reg = riscv_temp(slot);
-        riscv_load_imm(emit, reg, *constant);
+        riscv_load_imm(emit, reg, value);
         return reg;
     }
     return riscv_reg_name(emit, vreg);
@@ -833,7 +826,7 @@ static void riscv_emit_store(riscv_mir_emit_t *emit, size_t index, const anvil_m
     const char *base = riscv_operand(emit, base_vreg, 2, &base_constant);
     char address[64];
     riscv_address(emit, base, base_constant + (info->has_imm ? info->imm : 0), 0, address, sizeof(address));
-    anvil_strbuf_appendf(&emit->code, "\t%s %s, %s\n", riscv_store_op(riscv_bytes(riscv_access_bits(value_info))), src, address);
+    anvil_strbuf_appendf(&emit->code, "\t%s %s, %s\n", riscv_store_op(riscv_bytes(value_info->size_bits)), src, address);
 }
 
 static void riscv_emit_select(riscv_mir_emit_t *emit, size_t index, const anvil_mir_instr_info_t *info)
@@ -858,7 +851,17 @@ static void riscv_emit_select(riscv_mir_emit_t *emit, size_t index, const anvil_
      * value and the then value replaces it when the condition holds.  A
      * destination that already holds the then value copies only the else
      * arm (copying the else value first would destroy the then value). */
-    if (strcmp(dst, t) == 0 && strcmp(dst, e) != 0) {
+    if (strcmp(dst, c) == 0) {
+        const char *cond = riscv_temp(3);
+        riscv_emit_mv(emit, cond, c);
+        char else_label[160];
+        snprintf(else_label, sizeof(else_label), ".L%s_select_%u_else", anvil_mir_func_name(emit->mir), (unsigned)index);
+        anvil_strbuf_appendf(&emit->code, "\tbeqz %s, %s\n", cond, else_label);
+        riscv_emit_mv(emit, dst, t);
+        anvil_strbuf_appendf(&emit->code, "\tj %s\n", label);
+        anvil_strbuf_appendf(&emit->code, "%s:\n", else_label);
+        riscv_emit_mv(emit, dst, e);
+    } else if (strcmp(dst, t) == 0 && strcmp(dst, e) != 0) {
         anvil_strbuf_appendf(&emit->code, "\tbnez %s, %s\n", c, label);
         riscv_emit_mv(emit, dst, e);
     } else {
@@ -881,7 +884,7 @@ static void riscv_emit_call_stack_arg(riscv_mir_emit_t *emit, size_t index, cons
     const char *src = riscv_operand(emit, value, 1, &constant);
     char address[64];
     riscv_address(emit, riscv_gpr_names[RISCV_GPR_SP], RISCV_FRAME_HEADER + info->imm, 0, address, sizeof(address));
-    anvil_strbuf_appendf(&emit->code, "\t%s %s, %s\n", riscv_store_op(riscv_bytes(riscv_access_bits(value_info))), src, address);
+    anvil_strbuf_appendf(&emit->code, "\t%s %s, %s\n", riscv_store_op(riscv_bytes(value_info->size_bits)), src, address);
 }
 
 typedef struct {
@@ -1204,10 +1207,10 @@ bool anvil_riscv_emit_mir(const riscv_target_desc_t *desc, const anvil_mir_func_
         size_t num_instrs = anvil_mir_num_instrs(mir);
         for (size_t b = 0; b < num_blocks && !emit.failed && !emit.code.failed; b++) {
             emit.block = (anvil_mir_block_t)b;
-            if (!emit.layout.skip[b]) {
-                riscv_emit_label(&emit, (anvil_mir_block_t)b);
-                anvil_strbuf_append(&emit.code, ":\n");
-            }
+            if (emit.layout.skip[b])
+                continue;
+            riscv_emit_label(&emit, (anvil_mir_block_t)b);
+            anvil_strbuf_append(&emit.code, ":\n");
             for (size_t index = 0; index < num_instrs && !emit.failed && !emit.code.failed; index++) {
                 anvil_mir_instr_info_t info;
                 if (!anvil_mir_get_instr_info(mir, index, &info)) {

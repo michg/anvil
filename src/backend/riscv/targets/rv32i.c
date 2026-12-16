@@ -15,15 +15,18 @@
 static const uint8_t rv32i_alloc_gprs[] = {
     12, 13, 14, 15,             /* a2-a5 */
     10, 11,                     /* a0-a1 */
-    5, 6, 7, 28, 29, 30, 31,    /* t0-t6 */
+    5, 6, 7,                    /* t0-t2 */
     9, 18, 19, 20, 21, 22, 23,  /* s1, s2-s8 */
     24, 25, 26, 27              /* s9-s11 */
 };
 
-/* Spill materialization and printer temporaries; t0-t6 are part (t0 is the
- * indirect call target). */
+/* Spill materialization and printer temporaries: t3-t6 are printed by the
+ * printer for constants and addresses outside any call, so no value may be
+ * assigned to them (the allocator only names values in alloc_gprs).  t1-t2
+ * follow them for spill reloads and the call's argument shuffles. */
 static const uint8_t rv32i_scratch_gprs[] = {
-    6, 7                        /* t1-t2 */
+    28, 29, 30, 31,             /* t3-t6: printer temporaries */
+    6, 7                        /* t1-t2: spill and call scratch */
 };
 
 /* ILP32 registers a call may clobber: ra, t0-t6, a0-a7.  a0-a7 (x10-x17) are
